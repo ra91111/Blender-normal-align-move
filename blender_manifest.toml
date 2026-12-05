@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "normal_align"
-version = "1.0.0"
+version = "1.2.5"
 name = "Normal Align"
 tagline = "Drag objects between surfaces with live normal alignment"
 maintainer = "Normal Align Contributors"
