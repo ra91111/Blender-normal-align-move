@@ -43,3 +43,6 @@ The Normal Align toolbar center ring starts the live custom pivot drag directly,
 
 ### 1.2.5
 Saved alignment mode, target normal, pivot axis, flip, twist, tilt and offset are reused on every drag. Confirmed edits are saved for both center and mesh drags. Center dragging always uses the existing origin without replacing the saved mesh grab mode. Axis handles no longer apply the global snapping preset; Native Move explicitly applies it. R still resets rotations on request. Existing saved flip values are respected; new scenes default to outward alignment.
+
+### 1.2.6
+The Normal Align sidebar tab is hidden by default. Enable Show Sidebar Panel in the extension preferences to restore it. Save Blender preferences to retain the choice. Toolbar, shortcuts and alignment behavior are unchanged.

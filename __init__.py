@@ -671,6 +671,45 @@ class VIEW3D_PT_normal_align(bpy.types.Panel):
         l.label(text='Drag mesh: advanced custom alignment.')
         l.label(text='Release to confirm. F9: adjust.')
 
+# Sidebar visibility is an add-on preference, not a scene setting.
+_panel_registered = False
+
+
+def set_sidebar_visible(visible):
+    global _panel_registered
+    if visible and not _panel_registered:
+        bpy.utils.register_class(VIEW3D_PT_normal_align)
+        _panel_registered = True
+    elif not visible and _panel_registered:
+        bpy.utils.unregister_class(VIEW3D_PT_normal_align)
+        _panel_registered = False
+
+
+def update_sidebar_visibility(self, context):
+    set_sidebar_visible(self.show_sidebar_panel)
+    wm = context.window_manager
+    if wm:
+        for window in wm.windows:
+            if window.screen:
+                for area in window.screen.areas:
+                    if area.type == 'VIEW_3D':
+                        area.tag_redraw()
+
+
+class NORMALALIGN_Preferences(bpy.types.AddonPreferences):
+    bl_idname = __package__ or __name__
+
+    show_sidebar_panel: BoolProperty(
+        name='Show Sidebar Panel',
+        description='Show the Normal Align tab in the 3D View sidebar',
+        default=False,
+        update=update_sidebar_visibility,
+    )
+
+    def draw(self, context):
+        self.layout.prop(self, 'show_sidebar_panel')
+
+
 class VIEW3D_WST_normal_align(bpy.types.WorkSpaceTool):
     bl_space_type = 'VIEW_3D'
     bl_context_mode = 'OBJECT'
@@ -698,7 +737,7 @@ class VIEW3D_WST_normal_align(bpy.types.WorkSpaceTool):
         if scene.normal_align_v112_alignment == 'AXIS': layout.prop(scene, 'normal_align_v178_axis', text='Axis')
         if scene.normal_align_v112_alignment == 'SURFACE': layout.prop(scene, 'normal_align_v178_heading', text='Heading')
 
-classes=(OBJECT_OT_normal_align,OBJECT_OT_normal_align_native,VIEW3D_GGT_normal_align_move,VIEW3D_PT_normal_align)
+classes=(OBJECT_OT_normal_align,OBJECT_OT_normal_align_native,VIEW3D_GGT_normal_align_move,NORMALALIGN_Preferences)
 keys=[]
 def register():
     global _tool_overlay
@@ -716,6 +755,8 @@ def register():
     bpy.types.Scene.normal_align_v178_axis_flip=BoolProperty(name='Flip Axis 180°',default=False)
     bpy.types.Scene.normal_align_v178_twist=FloatProperty(name='Twist',subtype='ANGLE',default=0)
     bpy.types.Scene.normal_align_v178_offset=FloatProperty(name='Surface Offset',subtype='DISTANCE',default=0)
+    addon = bpy.context.preferences.addons.get(NORMALALIGN_Preferences.bl_idname)
+    set_sidebar_visible(bool(addon and addon.preferences.show_sidebar_panel))
     tool = VIEW3D_WST_normal_align
     try:
         icon_id = bpy.app.icons.new_triangles_from_file(tool.bl_icon + '.dat')
@@ -734,6 +775,7 @@ def register():
         keys.append((km,kmi))
 def unregister():
     global _tool_overlay
+    set_sidebar_visible(False)
     if _tool_overlay is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_tool_overlay, 'WINDOW')
         _tool_overlay = None
