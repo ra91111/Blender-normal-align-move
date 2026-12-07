@@ -1,3 +1,9 @@
+# 1.2.6
+The Normal Align sidebar tab is hidden by default. Enable Show Sidebar Panel in the extension preferences to restore it. Save Blender preferences to retain the choice. Toolbar, shortcuts and alignment behavior are unchanged.
+
+# 1.2.5
+Saved alignment mode, target normal, pivot axis, flip, twist, tilt and offset are reused on every drag. Confirmed edits are saved for both center and mesh drags. Center dragging always uses the existing origin without replacing the saved mesh grab mode. Axis handles no longer apply the global snapping preset; Native Move explicitly applies it. R still resets rotations on request. Existing saved flip values are respected; new scenes default to outward alignment.
+
 # Normal Align 1.2.3
 
 Select Normal Align in the Object Mode toolbar. Drag the interactive white center ring from the active object's existing origin, even inside empty geometry. The ring invokes Blender's native unconstrained Move with Face Project and Align Rotation to Target. Colored arrows invoke constrained native Move. Drag the mesh itself for advanced custom alignment. Alt+N still activates Blender's exact built-in Move tool with the same preset. The custom toolbar gizmo uses Blender gizmo primitives, not the original visual-only overlay. Settings are applied when a handle is invoked and persist in the scene.
