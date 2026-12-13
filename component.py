@@ -16,8 +16,9 @@ from gpu_extras.batch import batch_for_shader
 from bpy.props import EnumProperty, FloatVectorProperty, BoolProperty, IntProperty, FloatProperty, StringProperty
 
 from .performance import evaluated_ray_candidate, ray_intersects_bounds
+from . import EDIT_ALIGNMENT_ITEMS, AXIS_ITEMS as ALIGN_AXIS_ITEMS, UP_AXIS_ITEMS, WORLD_AXIS_ITEMS
 
-VERSION = '2.0.32'
+VERSION = '2.0.59'
 _active = {}
 _shader = None
 _slide_shader = None
@@ -584,6 +585,27 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
     aligned_move: BoolProperty(default=False,options={'HIDDEN','SKIP_SAVE'})
     aligned_rotation: FloatVectorProperty(size=4,default=(1,0,0,0),options={'HIDDEN','SKIP_SAVE'})
     aligned_anchor: FloatVectorProperty(size=3,options={'HIDDEN','SKIP_SAVE'})
+    alignment: EnumProperty(name='Alignment', items=EDIT_ALIGNMENT_ITEMS, default='SURFACE')
+    align_heading: BoolProperty(name='Align Surface Heading', default=True)
+    flip: BoolProperty(name='Oppose Normals', default=True)
+    twist: FloatProperty(name='Twist', subtype='ANGLE', default=0)
+    offset: FloatProperty(name='Surface Offset', subtype='DISTANCE', default=0)
+    pitch: FloatProperty(name='Up / Down', subtype='ANGLE', default=0)
+    yaw: FloatProperty(name='Left / Right', subtype='ANGLE', default=0)
+    axis_flip: BoolProperty(name='Flip Axis 180°', default=False)
+    normal_axis: EnumProperty(name='Source Normal Axis', items=ALIGN_AXIS_ITEMS, default='AUTO')
+    up_axis: EnumProperty(name='Up Axis', items=UP_AXIS_ITEMS, default='+Z')
+    world_axis: EnumProperty(name='World Heading Axis', items=WORLD_AXIS_ITEMS, default='+X')
+    redo_source_kind: StringProperty(default='PIVOT', options={'HIDDEN','SKIP_SAVE'})
+    redo_normal: FloatVectorProperty(size=3, options={'HIDDEN','SKIP_SAVE'})
+    redo_tangent: FloatVectorProperty(size=3, options={'HIDDEN','SKIP_SAVE'})
+    redo_basis: FloatVectorProperty(size=4, default=(1,0,0,0), options={'HIDDEN','SKIP_SAVE'})
+    redo_target_point: FloatVectorProperty(size=3, options={'HIDDEN','SKIP_SAVE'})
+    redo_target_normal: FloatVectorProperty(size=3, options={'HIDDEN','SKIP_SAVE'})
+    redo_target_tangent: FloatVectorProperty(size=3, options={'HIDDEN','SKIP_SAVE'})
+    redo_target_basis: FloatVectorProperty(size=4, default=(1,0,0,0), options={'HIDDEN','SKIP_SAVE'})
+    redo_vertex_position: BoolProperty(default=False, options={'HIDDEN','SKIP_SAVE'})
+
     saved_pivot: FloatVectorProperty(size=3,options={'HIDDEN','SKIP_SAVE'})
     saved_basis: FloatVectorProperty(size=4,default=(1,0,0,0),options={'HIDDEN','SKIP_SAVE'})
     saved_view: FloatVectorProperty(size=3,default=(0,0,1),options={'HIDDEN','SKIP_SAVE'})
@@ -638,6 +660,8 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
         self.redo_ready=False
         self.aligned_move=False; self.aligned_rotation=(1,0,0,0)
         self._align_target_warned=False
+        self._last_surface_contact=None
+        self._alignment_redo_state=None
         self.local_surface=None
         self.align_surface=None
         self._last_update_state=None
@@ -682,7 +706,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
         count=sum(len(vs) for _,_,vs in self.selected)
         dense=sum(len(bm.verts) for _,bm,_ in self.selected)
         if self.cage_grab:
-            from . import scale_cage_bounds,cage_grip_position,cage_grip_axes
+            from . import scale_cage_bounds,cage_grip_position,cage_grip_axes,linked_xy_scale_pivot
             base=orientation(c,selection_cache); center=pivot(c,self.selected)
             cage_snapshots=[]
             for ob,bm,vs in self.selected:
@@ -695,6 +719,18 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
             axes=cage_grip_axes(self.cage_signs,self.grip_offset,bounds['half'])
             if axes is None: return {'CANCELLED'}
             self.axes='FREE' if axes=='UNIFORM' else axes
+            self.link_xy = self.axes == 'XY' and c.scene.normal_align_cage_link_xy
+            if self.link_xy:
+                linked_center = linked_xy_scale_pivot(c, center)
+                if linked_center is not None and (linked_center - center).length > 1e-9:
+                    center = linked_center
+                    bounds = scale_cage_bounds(c, base, selected=cage_snapshots, pivot=center, expanded=cage_snapshots)
+                    if bounds is None: return {'CANCELLED'}
+                    self.grip = cage_grip_position(bounds, base, self.cage_signs)
+                    self.grip_offset = base.transposed() @ (self.grip - center)
+                    axes = cage_grip_axes(self.cage_signs, self.grip_offset, bounds['half'])
+                    if axes is None: return {'CANCELLED'}
+                    self.axes = 'FREE' if axes == 'UNIFORM' else axes
         reason = native_reason(c,self.selected,self.operation,self.cage_grab,self.surface_align_enabled(c))
         if not c.scene.normal_align_edit_fast_preview: reason='GPU Preview disabled'
         elif dense<c.scene.normal_align_component_min_verts and not self.cage_grab and not c.scene.normal_align_component_step and not self.surface_align_enabled(c): reason='Below configured preview threshold'
@@ -730,6 +766,10 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
                 if screen_grip is None: return {'CANCELLED'}
                 self.cage_columns=[]
                 if self.axes=='FREE': self.cage_columns=[screen_grip-self.screen]
+                elif self.link_xy:
+                    lever=self.basis@Vector((self.grip_offset.x,self.grip_offset.y,0))
+                    tip=vu.location_3d_to_region_2d(self.region,self.rv,self.grip+lever)
+                    self.cage_columns=[tip-screen_grip if tip is not None else Vector((0,0))]
                 else:
                     for a in self.axes:
                         i='XYZ'.index(a)
@@ -886,6 +926,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
             # range. The dedicated target dropdown governs this fallback,
             # independently of the magnet's discrete snapping options.
         mode=scene.normal_align_v178_mode
+        if mode=='VERTEX': mode='FACE'
         result=local.surface(self.region,self.rv,p,mode)
         if any(ob.type=='MESH' and ob not in local.edited for ob in c.visible_objects):
             external=pick(c,e,mode,exclude=local.edited,region=self.region,rv=self.rv,fallback_on_miss=True,with_depth=True,external_only=True)
@@ -894,6 +935,11 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
     def aligned_delta(self,c,e,p):
         from . import MESH_OT_normal_align_edit
         mode,target=self.surface_target(c,e,p)
+        if target is None and self._last_surface_contact is not None and e.type=='LEFTMOUSE' and e.value=='RELEASE':
+            old_p,old_ctrl,old_mode,old_target=self._last_surface_contact
+            if bool(e.ctrl)==old_ctrl and (p-old_p).length<=3:
+                mode,target=old_mode,old_target
+        self._last_surface_contact=(p.copy(),bool(e.ctrl),mode,target) if target is not None else None
         if target is None: return None
         ob,point,n,t=target
         normal,tangent,basis,kind=self.align_source
@@ -913,6 +959,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
             axis_flip=scene.normal_align_edit_axis_flip,normal_axis=scene.normal_align_v178_axis,
             up_axis=scene.normal_align_v180_up_axis,world_axis=scene.normal_align_v181_world_axis)
         matrix=MESH_OT_normal_align_edit.alignment_transform(state)
+        self._alignment_redo_state=state
         self.aligned_rotation=matrix.to_quaternion().normalized()
         self.aligned_move=True
         self.snap_state='Vertex snap only' if state.redo_vertex_position else mode.replace('_',' ').title()+' snap + align'
@@ -1021,13 +1068,14 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
             self.cage_accum=[x+(v-old)*(.1 if e.shift else 1.) for x,v,old in zip(self.cage_accum,raw,self.cage_prev)]
             self.cage_prev=list(raw)
             values=[1.+x for x in self.cage_accum]; self.snap_state=''
+            if self.link_xy: values=[values[0],values[0]]
             modes=snap_modes(c.scene.tool_settings)
             if self.snap_active(c,e):
                 if modes&GEOMETRY_MODES:
                     if self.snap_index is None: self.snap_index=LocalSnap(c,self.snapshots,self.local_surface or self.align_surface)
                     target=self.snap_index.target(c,p,modes&GEOMETRY_MODES)
                     if target is not None:
-                        snapped=cage_vertex_factors('UNIFORM' if self.axes=='FREE' else self.axes,self.grip_offset,self.basis.transposed()@(target-self.pivot))
+                        snapped=cage_vertex_factors('UNIFORM' if self.axes=='FREE' else self.axes,self.grip_offset,self.basis.transposed()@(target-self.pivot),self.link_xy)
                         if snapped is not None: values=list(snapped); self.snap_state='Geometry snap'
             if not self.snap_state and step_enabled(c.scene,self.operation,e.ctrl,cage=True):
                 values=[1.+quantize(x-1.,.01 if e.shift else .1) for x in values]
@@ -1131,6 +1179,12 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
                     self.restore_direct_selection(c)
                     return {'CANCELLED'}
                 self.redo_ready=True
+                if self.operation=='MOVE' and self.aligned_move and self._alignment_redo_state is not None:
+                    for name in ('redo_source_kind','redo_normal','redo_tangent','redo_basis','redo_target_point',
+                                 'redo_target_normal','redo_target_tangent','redo_target_basis','redo_vertex_position',
+                                 'alignment','align_heading','flip','twist','offset','pitch','yaw','axis_flip','normal_axis','up_axis','world_axis'):
+                        setattr(self, name, getattr(self._alignment_redo_state, name))
+                self._alignment_redo_state=None
                 result=self.commit(self.snapshots,self.world_transform(),regions=regions)
                 if 'FINISHED' in result:
                     self._direct_pick=False
@@ -1203,7 +1257,24 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
                 for ob,bm,vs in selected:
                     mat=ob.matrix_world.copy(); snapshots.append((ob,bm,mat,mat.inverted(),[(v,v.co.copy()) for v in vs]))
             if not snapshots: return {'CANCELLED'}
-            result=self.commit(snapshots,self.world_transform())
+            transform=self.world_transform()
+            if self.operation=='MOVE' and self.aligned_move:
+                from . import MESH_OT_normal_align_edit
+                names=('redo_source_kind','redo_normal','redo_tangent','redo_basis','redo_target_point',
+                       'redo_target_normal','redo_target_tangent','redo_target_basis','redo_vertex_position',
+                       'alignment','align_heading','flip','twist','offset','pitch','yaw','axis_flip','normal_axis','up_axis','world_axis')
+                state=SimpleNamespace(**{name:getattr(self,name) for name in names},
+                    redo_center=Vector(self.aligned_anchor),redo_snapped=True,free_delta=(0,0,0))
+                transform=MESH_OT_normal_align_edit.alignment_transform(state)
+            result=self.commit(snapshots,transform)
+            if 'FINISHED' in result and self.operation=='MOVE' and self.aligned_move and not self.redo_vertex_position:
+                for name in ('alignment','twist','offset','pitch','yaw','axis_flip'):
+                    setattr(c.scene,'normal_align_edit_'+name,getattr(self,name))
+                for scene_name, name in (('normal_align_v178_heading','align_heading'),
+                    ('normal_align_v178_axis','normal_axis'),('normal_align_v180_up_axis','up_axis'),
+                    ('normal_align_v181_world_axis','world_axis'),
+                    ('normal_align_v178_flip' if self.redo_source_kind=='PIVOT' else 'normal_align_edit_flip','flip')):
+                    setattr(c.scene,scene_name,getattr(self,name))
             if direct is not None and 'FINISHED' in result:
                 bm,elem=direct
                 elem.select_set(True); bm.select_flush_mode(); bm.select_history.add(elem)
@@ -1213,7 +1284,17 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
         except Exception as exc: self.report({'ERROR'},str(exc)); return {'CANCELLED'}
     def draw(self,c):
         self.layout.label(text='Fast '+self.operation.title()+(' — Surface Align' if self.operation=='MOVE' and self.aligned_move else ''))
-        self.layout.prop(self,{'MOVE':'delta','ROTATE':'angle','SCALE':'factor'}[self.operation])
+        if self.operation=='MOVE' and self.aligned_move:
+            from . import draw_alignment_redo
+            if self.redo_vertex_position:
+                self.layout.label(text='Source grab: Vertex')
+                self.layout.label(text='Vertex to Vertex (preserve orientation)')
+                self.layout.prop(self, 'redo_target_point', text='Target Position')
+            else:
+                label='Selection Pivot' if self.redo_source_kind=='PIVOT' else self.redo_source_kind.title()
+                draw_alignment_redo(self.layout, self, label)
+        else:
+            self.layout.prop(self,{'MOVE':'delta','ROTATE':'angle','SCALE':'factor'}[self.operation])
         if self.cage_grab and len(self.axes)==2: self.layout.prop(self,'factor_v')
         if self.soft_enabled: self.layout.prop(self,'soft_radius'); self.layout.prop(self,'soft_falloff')
 

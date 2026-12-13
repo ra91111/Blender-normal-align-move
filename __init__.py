@@ -4,6 +4,10 @@ import bmesh
 from mathutils.bvhtree import BVHTree
 from mathutils.geometry import tessellate_polygon
 import math
+try:
+    import numpy as np
+except ImportError:
+    np = None
 from time import perf_counter
 import gpu
 from gpu_extras.batch import batch_for_shader
@@ -12,10 +16,9 @@ from mathutils import Vector, Quaternion, Matrix
 from bpy_extras import view3d_utils
 from bpy.props import EnumProperty, FloatProperty, BoolProperty, FloatVectorProperty, StringProperty, IntProperty
 
-from . import component, slide
 from .performance import DisplayCache, RepeatSnapCache, evaluated_ray_candidate, ray_intersects_bounds
 
-ADDON_VERSION = "2.0.32"
+ADDON_VERSION = "2.0.59"
 
 
 def hide_source_for_preview(context):
@@ -152,7 +155,7 @@ def ray_plane_hit(point, normal, origin, direction):
 UP_AXIS_ITEMS = [(sign + axis, sign + axis, 'Existing signed local axis pointing away from the target surface') for axis in 'XYZ' for sign in ('+', '-')]
 WORLD_AXIS_ITEMS = [(sign + axis, sign + axis, 'Preferred signed world axis projected onto the target surface') for axis in 'XYZ' for sign in ('+', '-')]
 
-GRAB_ITEMS = [('SURFACE', 'Surface Point', 'Grab the exact clicked point using the selected normal mode'), ('VERTEX', 'Vertex', 'Grab the nearest vertex of the clicked face and use its averaged normal'), ('ORIGIN', 'Object Origin', 'Use the existing object origin as the contact point without changing it')]
+GRAB_ITEMS = [('SURFACE', 'Surface Point', 'Grab the exact clicked point using the selected normal mode'), ('VERTEX', 'Vertex', 'Grab the nearest vertex of the clicked face and use its averaged normal'), ('ORIGIN', 'Object Origin', 'Use the existing object origin as the contact point without changing it'), ('FACE', 'Face', 'Place the grabbed face center on the target with opposing geometric normals, independent of the object origin')]
 
 TARGET_ITEMS = [
     ('FACE', 'Face', 'Snap to the surface using its geometric normal'),
@@ -220,6 +223,8 @@ EDIT_ALIGNMENT_ITEMS = [
 ]
 
 
+from . import component, slide
+
 def edge_frame(normal, tangent):
     z = Vector(normal).normalized()
     x = Vector(tangent) - z * Vector(tangent).dot(z)
@@ -264,7 +269,7 @@ def drag_press(event):
     return (event.mouse_x, event.mouse_y)
 
 
-def pick(context, event, mode, exclude=None, source=None, region=None, rv=None, window_xy=None, fallback_on_miss=False, with_depth=False, edge_screen=False, edge_query_xy=None, vertex_query_xy=None, external_only=False, candidate_cache=None):
+def pick(context, event, mode, exclude=None, source=None, region=None, rv=None, window_xy=None, fallback_on_miss=False, with_depth=False, edge_screen=False, edge_query_xy=None, vertex_query_xy=None, external_only=False, candidate_cache=None, normal_mode=None):
     region = region or context.region
     rv = rv or context.region_data
     wx, wy = window_xy if window_xy is not None else (event.mouse_x, event.mouse_y)
@@ -320,7 +325,7 @@ def pick(context, event, mode, exclude=None, source=None, region=None, rv=None, 
                         return (projected - (Vector(xy) if vertex_query_xy is None else Vector(vertex_query_xy))).length_squared if projected is not None else float('inf')
                     v = min((mesh.vertices[i] for i in poly.vertices), key=screen_distance)
                     p = mat @ v.co
-                    n = v.normal.copy()
+                    n = poly.normal.copy() if normal_mode == 'FACE' else v.normal.copy()
                 else:
                     mesh.calc_loop_triangles()
                     n = poly.normal.copy()
@@ -341,6 +346,8 @@ def pick(context, event, mode, exclude=None, source=None, region=None, rv=None, 
                             n=ns[0]*u+ns[1]*v+ns[2]*w
                 transformed = mat.to_3x3().inverted_safe().transposed() @ n
                 if transformed.length>1e-8: normal=transformed.normalized()
+            elif mode == 'FACE_CENTER' and source is not None:
+                return None
         finally: pass
     normal = normal.normalized()
     result = (obj, p.copy(), normal, tangent if tangent is not None else face_heading(obj, deps, mat, index, normal))
@@ -352,13 +359,13 @@ def object_vertex_snap_active(ts, ctrl=False):
     return 'VERTEX' in active_geometry_snap_modes(ts, ctrl)
 
 
-def pick_object_vertex(context, event, exclude, region, rv):
+def pick_object_vertex(context, event, exclude, region, rv, normal_mode=None, *, source=None, window_xy=None):
     """Bounded screen-space search around the cursor, using evaluated mesh rays.
 
     Search only hit polygon vertices. Never scan all vertices in a dense object.
     A vertex just outside the silhouette can be found with the neighboring rays.
     """
-    wx, wy = event.mouse_x, event.mouse_y
+    wx, wy = window_xy if window_xy is not None else (event.mouse_x, event.mouse_y)
     xy = Vector((wx-region.x, wy-region.y))
     radius = 14.0 * max(1.0, context.preferences.system.ui_scale)
     best = None
@@ -368,8 +375,9 @@ def pick_object_vertex(context, event, exclude, region, rv):
         px,py = wx+dx*radius*.75, wy+dy*radius*.75
         if not (region.x <= px < region.x+region.width and region.y <= py < region.y+region.height):
             continue
-        hit = pick(context,event,'VERTEX',exclude=exclude,region=region,rv=rv,
-                   window_xy=(px,py),with_depth=True,vertex_query_xy=xy,candidate_cache=candidate_cache)
+        hit = pick(context,event,'VERTEX',exclude=exclude,source=source,region=region,rv=rv,
+                   window_xy=(px,py),with_depth=True,vertex_query_xy=xy,candidate_cache=candidate_cache,
+                   fallback_on_miss=True,normal_mode=normal_mode)
         if hit is None: continue
         screen = view3d_utils.location_3d_to_region_2d(region,rv,hit[1])
         if screen is None: continue
@@ -380,6 +388,23 @@ def pick_object_vertex(context, event, exclude, region, rv):
         # An almost exact center hit is already good enough.
         if dist <= 4.0: break
     return None if best is None else best[1]
+
+
+def pick_object_grab(context, event, obj, grab, mode, region, rv, window_xy=None):
+    """Resolve a source contact once at the original press, not during the drag.
+
+    Automatic vertex contact retains the supporting geometric face frame and
+    all face-placement settings. Source picking is independent of target snap.
+    """
+    if grab == 'FACE' and context.scene.normal_align_object_auto_vertex_grab:
+        hit = pick_object_vertex(context, event, None, region, rv, 'FACE',
+                                 source=obj, window_xy=window_xy)
+        if hit is not None:
+            return hit, True
+    hit = pick(context, event,
+               'FACE_CENTER' if grab == 'FACE' else 'VERTEX' if grab == 'VERTEX' else 'FACE',
+               source=obj, region=region, rv=rv, window_xy=window_xy, normal_mode=mode)
+    return hit, False
 
 
 _preview_overlay = None
@@ -394,13 +419,24 @@ def normal_align_preferences(context):
 
 def gizmo_size_factor(context):
     prefs = normal_align_preferences(context)
+    if context.mode == 'OBJECT':
+        return getattr(prefs, 'object_gizmo_size', 65) / 100.0
     return getattr(prefs, 'gizmo_size', 100) / 100.0
+
+
+def gizmo_thickness(context):
+    prefs = normal_align_preferences(context)
+    prop = 'object_gizmo_thickness' if context.mode == 'OBJECT' else 'gizmo_thickness'
+    return float(getattr(prefs, prop, 2.0))
 
 
 def draw_gizmo_size(layout, context):
     prefs = normal_align_preferences(context)
     if prefs is not None:
-        layout.prop(prefs, 'gizmo_size', slider=True)
+        prop = 'object_gizmo_size' if context.mode == 'OBJECT' else 'gizmo_size'
+        layout.prop(prefs, prop, text='Gizmo Size', slider=True)
+        prop = 'object_gizmo_thickness' if context.mode == 'OBJECT' else 'gizmo_thickness'
+        layout.prop(prefs, prop, text='Gizmo Thickness', slider=True)
 
 
 def normal_align_tool_active(context, mode):
@@ -416,24 +452,97 @@ def normal_align_tool_active(context, mode):
     return tool is not None and tool.idname == expected
 
 
+def draw_alignment_controls(layout, data, names=None, pivot_flip=None):
+    """One order and naming for toolbar popovers, sidebar and F9 redo."""
+    names = names or {}
+    def prop(name, label):
+        layout.prop(data, names.get(name, name), text=label)
+    mode = getattr(data, names.get('alignment', 'alignment'))
+    prop('alignment', 'Alignment')
+    if mode == 'AXIS': prop('normal_axis', 'Source Normal Axis')
+    if mode in {'UPRIGHT', 'WORLD'}: prop('up_axis', 'Up Axis')
+    if mode == 'WORLD': prop('world_axis', 'World Heading Axis')
+    if mode == 'SURFACE': prop('align_heading', 'Align Surface Heading')
+    if mode not in {'UPRIGHT', 'WORLD'}:
+        prop('flip', 'Oppose Normals')
+        if pivot_flip: layout.prop(data, pivot_flip, text='Oppose Pivot Normals')
+    for name, label in (('twist','Twist'), ('offset','Surface Offset'),
+                        ('pitch','Up / Down'), ('yaw','Left / Right'), ('axis_flip','Flip Axis 180°')):
+        prop(name, label)
+
+
 def draw_alignment_redo(layout, op, source_label):
     layout.label(text='Source grab: ' + source_label)
-    layout.prop(op, 'alignment')
-    if op.alignment == 'AXIS': layout.prop(op, 'normal_axis')
-    if op.alignment in {'UPRIGHT', 'WORLD'}: layout.prop(op, 'up_axis')
-    if op.alignment == 'WORLD': layout.prop(op, 'world_axis')
-    if op.alignment == 'SURFACE': layout.prop(op, 'align_heading')
-    if op.alignment not in {'UPRIGHT', 'WORLD'}: layout.prop(op, 'flip')
-    for name in ('twist', 'offset', 'pitch', 'yaw', 'axis_flip'):
-        layout.prop(op, name)
+    draw_alignment_controls(layout, op)
+
+
+def draw_scene_alignment(layout, scene, edit=False):
+    face = not edit and scene.normal_align_v178_grab == 'FACE'
+    prefix = 'normal_align_edit_' if edit else 'normal_align_object_face_' if face else 'normal_align_v178_'
+    names = {name: prefix+name for name in ('flip','twist','offset','pitch','yaw','axis_flip')}
+    names.update(alignment='normal_align_edit_alignment' if edit else 'normal_align_object_face_alignment' if face else 'normal_align_v112_alignment',
+                 normal_axis='normal_align_v178_axis', up_axis='normal_align_v180_up_axis',
+                 world_axis='normal_align_v181_world_axis', align_heading='normal_align_v178_heading')
+    draw_alignment_controls(layout, scene, names, 'normal_align_v178_flip' if edit else None)
+
+
+def object_flip_support_offset(corners, original, rotation, anchor, normal):
+    """Signed translation along the outward target normal for flipped bounds.
+
+    Corners are captured in source-local space before dragging. Project the
+    rotated bounds relative to the original grab point, not the object origin.
+    The minimum projection is the side facing the target plane.
+    """
+    return -min(normal.dot(rotation @ (original @ Vector(corner) - anchor))
+                for corner in corners)
+
+
+def mesh_contact_minimum(mesh, direction):
+    """Minimum support of the actual evaluated vertices in a local direction."""
+    if mesh is None or not len(mesh.vertices):
+        return None
+    if np is not None:
+        coords = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+        mesh.vertices.foreach_get('co', coords)
+        coords = coords.reshape((-1, 3))
+        axis = np.asarray(tuple(direction), dtype=np.float64)
+        support = float('inf')
+        for start in range(0, len(coords), 65536):
+            support = min(support, float((coords[start:start+65536] @ axis).min()))
+        return support if math.isfinite(support) else None
+    support = min(direction.dot(vertex.co) for vertex in mesh.vertices)
+    return support if math.isfinite(support) else None
+
+
+def flipped_mesh_contact_offset(context, obj, original, rotation, anchor, normal, cache):
+    """Exact support translation; a local AABB can overestimate oblique contact."""
+    direction = original.to_3x3().transposed() @ (rotation.transposed() @ normal)
+    length = direction.length
+    if length <= 1e-20 or not math.isfinite(length):
+        return None
+    axis = direction / length
+    # Cache only within one placement, not across unrelated mesh edits.
+    key = tuple(round(v, 12) for v in axis)
+    if key not in cache:
+        evaluated = obj.evaluated_get(context.evaluated_depsgraph_get())
+        value = mesh_contact_minimum(evaluated.data, axis)
+        if value is None:
+            return None
+        if len(cache) >= 32:
+            cache.clear()
+        cache[key] = value
+    origin_projection = normal.dot(rotation @ (original.translation - anchor))
+    return -(cache[key] * length + origin_projection)
 
 
 class OBJECT_OT_normal_align(bpy.types.Operator):
     bl_idname='object.normal_align_pick'
     bl_label='Normal Align'
-    bl_description='Click and drag from the active mesh to another surface'
+    bl_description='Drag a selected mesh, or directly pick an unselected mesh when Direct Grab is enabled'
     bl_options={'REGISTER','UNDO','BLOCKING'}
     pivot_drag: BoolProperty(default=False, options={'HIDDEN','SKIP_SAVE'})
+    auto_vertex_contact: BoolProperty(default=False, options={'HIDDEN','SKIP_SAVE'})
+    direct_selected: BoolProperty(default=False, options={'HIDDEN','SKIP_SAVE'})
     mode: EnumProperty(name='Normal Mode',items=TARGET_ITEMS,default='FACE')
     grab: EnumProperty(name='Source Grab', items=GRAB_ITEMS, default='ORIGIN')
     flip: BoolProperty(name='Oppose Normals',default=True,description='Face the source surface toward the target surface')
@@ -459,12 +568,94 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
     snapped: BoolProperty(default=False,options={'HIDDEN','SKIP_SAVE'})
     free_point: FloatVectorProperty(size=3,options={'HIDDEN','SKIP_SAVE'})
     original: FloatVectorProperty(size=16,options={'HIDDEN','SKIP_SAVE'})
+    flip_bounds: FloatVectorProperty(size=24,options={'HIDDEN','SKIP_SAVE'})
+    flip_bounds_valid: BoolProperty(default=False,options={'HIDDEN','SKIP_SAVE'})
+    @staticmethod
+    def source_editable(obj):
+        return (obj is not None and obj.type == 'MESH' and obj.is_editable
+                and not obj.hide_select and obj.visible_get())
+
     @classmethod
-    def poll(cls,c): return c.mode=='OBJECT' and c.active_object is not None and c.active_object.type=='MESH' and c.active_object.select_get() and c.area is not None and c.area.type=='VIEW_3D'
-    def invoke(self,c,e):
-        if c.region.type!='WINDOW':
+    def poll(cls, c):
+        if c.mode != 'OBJECT' or c.area is None or c.area.type != 'VIEW_3D':
+            return False
+        obj = c.active_object
+        return ((cls.source_editable(obj) and obj.select_get()) or
+                (c.scene.normal_align_object_direct_grab and normal_align_tool_active(c, 'OBJECT')))
+
+    def restore_direct_object_selection(self, c):
+        state = getattr(self, '_direct_selection_before', None)
+        if state is None:
+            return
+        self._direct_selection_before = None
+        selected, active = state
+        # Native selection is performed without a separate undo step. Restore
+        # it explicitly on cancellation or when the source pick misses.
+        for ob in tuple(c.selected_objects):
+            if ob not in selected:
+                ob.select_set(False, view_layer=c.view_layer)
+        for ob in selected:
+            if c.view_layer.objects.get(ob.name) == ob:
+                ob.select_set(True, view_layer=c.view_layer)
+        c.view_layer.objects.active = active if active is not None and c.view_layer.objects.get(active.name) == active else None
+
+    def direct_pick_object(self, c, e):
+        """Use the original press, not the mouse position after drag threshold."""
+        wx, wy = drag_press(e)
+        hit = pick(c, e, 'FACE', window_xy=(wx, wy))
+        visible_hit = getattr(hit[0], 'original', hit[0]) if hit else None
+        active = c.active_object
+        if visible_hit == active and self.source_editable(active) and active.select_get():
+            return active
+        # Let Blender's picker enforce collection selectability, local view,
+        # and normal selection rules. Never select through a visible mesh.
+        if visible_hit is not None and not self.source_editable(visible_hit):
+            return None
+        self._direct_selection_before = (tuple(c.selected_objects), active)
+        try:
+            bpy.ops.view3d.select('EXEC_DEFAULT', False,
+                                  location=(wx-c.region.x, wy-c.region.y),
+                                  deselect_all=True)
+            obj = c.active_object
+            if (not self.source_editable(obj) or not obj.select_get() or
+                    (visible_hit is not None and obj != visible_hit)):
+                self.restore_direct_object_selection(c)
+                return None
+            self.direct_selected = True
+            return obj
+        except Exception:
+            self.restore_direct_object_selection(c)
+            raise
+
+    def invoke(self, c, e):
+        self._direct_selection_before = None
+        self.direct_selected = False
+        self._invoke_source_ready = False
+        try:
+            result = self.invoke_drag(c, e)
+            if 'RUNNING_MODAL' not in result:
+                self.restore_direct_object_selection(c)
+            return result
+        except Exception:
+            if self._invoke_source_ready:
+                self.cancel(c)
+            else:
+                self.restore_direct_object_selection(c)
+                self.finish_overlay(c)
+            raise
+
+    def invoke_drag(self,c,e):
+        if c.region is None or c.region.type!='WINDOW':
             self.report({'INFO'},'Move mouse into the viewport and use F3 > Normal Align')
             return {'CANCELLED'}
+        direct = (not self.pivot_drag and c.scene.normal_align_object_direct_grab
+                  and normal_align_tool_active(c, 'OBJECT')
+                  and e.type == 'LEFTMOUSE' and e.value == 'CLICK_DRAG')
+        if direct:
+            if self.direct_pick_object(c, e) is None:
+                return {'PASS_THROUGH'}
+        elif not self.source_editable(c.active_object) or not c.active_object.select_get():
+            return {'PASS_THROUGH'}
         self.flip=c.scene.normal_align_v178_flip
         self.pitch=c.scene.normal_align_v178_pitch
         self.yaw=c.scene.normal_align_v178_yaw
@@ -473,6 +664,16 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         self.offset=c.scene.normal_align_v178_offset
         self.object_name=c.active_object.name
         self.original=[v for row in c.active_object.matrix_world for v in row]
+        # Freeze the evaluated local bounding box for modal updates and F9 redo.
+        # No geometry scan or extra depsgraph evaluation is needed per mouse move.
+        evaluated = c.active_object.evaluated_get(c.evaluated_depsgraph_get())
+        corners = [tuple(v) for v in evaluated.bound_box]
+        self._flip_contact_cache = {}
+        self.flip_bounds_valid = (len(corners) == 8 and
+                                  all(math.isfinite(v) for corner in corners for v in corner) and
+                                  any(corner != corners[0] for corner in corners[1:]))
+        if self.flip_bounds_valid:
+            self.flip_bounds = [v for corner in corners for v in corner]
         self.mode=c.scene.normal_align_v178_mode
         self.grab=c.scene.normal_align_v178_grab
         self.alignment=c.scene.normal_align_v112_alignment
@@ -481,37 +682,55 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         self.world_axis=c.scene.normal_align_v181_world_axis
         self.align_heading=c.scene.normal_align_v178_heading
         self._saved_grab = self.grab
+        self.auto_vertex_contact = False
         # A direct vertex grab has priority over the Pivot alignment preset.
         # The white center handle deliberately remains an origin grab.
-        if not self.pivot_drag and (self.grab == 'VERTEX' or object_vertex_snap_active(c.scene.tool_settings, e.ctrl)):
+        face_frame = object_transform_face_frame(c) if self.pivot_drag else None
+        if self.grab == 'FACE' and (not self.pivot_drag or face_frame is not None):
+            # Face settings are independent of origin placement; the picked center stays the contact anchor.
+            for name in ('alignment','flip','pitch','yaw','twist','offset','axis_flip'):
+                setattr(self, name, getattr(c.scene, 'normal_align_object_face_'+name))
+        elif not self.pivot_drag and (self.grab == 'VERTEX' or object_vertex_snap_active(c.scene.tool_settings, e.ctrl)):
             self.grab = 'VERTEX'
         elif self.alignment == 'PIVOT':
             self.grab = 'ORIGIN'
         self._region=c.region
         self._rv=c.region_data
         self._source=False
+        self._face_anchor_before = None
+        self._face_flip_before = False
+        self._face_anchor_touched = False
         self._valid=False
         self._last_mouse = None
+        self._last_contact = None
         self._press = drag_press(e)
         self.snapped=False
+        self._invoke_source_ready = True
         c.area.header_text_set('Normal Align: hold LMB on source, drag to target, release | Esc: cancel')
         # Toolbar invocation starts with the actual mouse press, not a second click.
         if self.pivot_drag:
-            # The gizmo can be in empty space: never ray-pick source geometry.
+            # The center ring reuses the grabbed face if available; otherwise origin.
             m = c.active_object.matrix_world.copy()
-            self.grab = 'ORIGIN'
-            self.source_point = m.translation
-            axis = {'+X': (1,0,0), '-X': (-1,0,0), '+Y': (0,1,0), '-Y': (0,-1,0), '+Z': (0,0,1), '-Z': (0,0,-1)}.get(self.up_axis, (0,0,1))
-            self.source_normal = m.to_quaternion().normalized() @ Vector(axis)
-            self.source_tangent = m.to_quaternion().normalized() @ Vector(axis).orthogonal().normalized()
+            if face_frame is not None:
+                self.grab = 'FACE'
+                self.source_point = face_frame[0]
+                self.source_normal = face_frame[1].col[2]
+                self.source_tangent = face_frame[1].col[0]
+            else:
+                self.grab = 'ORIGIN'
+                self.source_point = m.translation
+                axis = {'+X': (1,0,0), '-X': (-1,0,0), '+Y': (0,1,0), '-Y': (0,-1,0), '+Z': (0,0,1), '-Z': (0,0,-1)}.get(self.up_axis, (0,0,1))
+                self.source_normal = m.to_quaternion().normalized() @ Vector(axis)
+                self.source_tangent = m.to_quaternion().normalized() @ Vector(axis).orthogonal().normalized()
             self._source = True
-            self._drag_depth = m.translation.copy()
+            self._drag_depth = Vector(self.source_point)
             wx, wy = drag_press(e)
             self._drag_bias = self._drag_depth - view3d_utils.region_2d_to_location_3d(self._region,self._rv,(wx-self._region.x,wy-self._region.y),self._drag_depth)
-            self.free_point = m.translation
-            c.area.header_text_set('Pivot drag: move onto surface to align | Release: confirm | Esc: cancel')
+            self.free_point = self.source_point
+            c.area.header_text_set('Face pivot drag' if self.grab == 'FACE' else 'Origin pivot drag')
         elif e.type == 'LEFTMOUSE' and e.value in {'PRESS','CLICK_DRAG'}:
-            self._initial_pick = pick(c,e,'VERTEX' if self.grab == 'VERTEX' else 'FACE',source=c.active_object,region=self._region,rv=self._rv,window_xy=drag_press(e))
+            self._initial_pick, self.auto_vertex_contact = pick_object_grab(
+                c, e, c.active_object, self.grab, self.mode, self._region, self._rv, drag_press(e))
             if self._initial_pick is None:
                 c.area.header_text_set(None)
                 return {'PASS_THROUGH'}
@@ -530,6 +749,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         try:
             if obj is not None: self.restore(c,obj)
         finally:
+            self.restore_direct_object_selection(c)
             self.finish_overlay(c)
     def modal(self,c,e):
         try:
@@ -538,6 +758,10 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             self.cancel(c)
             raise
         if 'FINISHED' in result or 'CANCELLED' in result:
+            if 'CANCELLED' in result:
+                self.restore_direct_object_selection(c)
+            else:
+                self._direct_selection_before = None
             self.finish_overlay(c)
         elif c.area:
             c.area.tag_redraw()
@@ -554,26 +778,36 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         if not self._source:
             if e.type in {'MIDDLEMOUSE','WHEELUPMOUSE','WHEELDOWNMOUSE','TRACKPADPAN','TRACKPADZOOM','NDOF_MOTION'}: return {'PASS_THROUGH'}
             if e.type=='LEFTMOUSE' and e.value in {'PRESS','CLICK_DRAG'}:
-                result=getattr(self, '_initial_pick', None) or pick(c,e,'VERTEX' if self.grab == 'VERTEX' else 'FACE',source=obj,region=self._region,rv=self._rv)
+                result = getattr(self, '_initial_pick', None)
+                if result is None:
+                    result, self.auto_vertex_contact = pick_object_grab(
+                        c, e, obj, self.grab, self.mode, self._region, self._rv, drag_press(e))
                 self._initial_pick = None
                 if result is None:
                     self.report({'WARNING'},'Click directly on the selected source mesh')
                 if result is not None:
                     self.source_point=obj.matrix_world.translation.copy() if self.grab == 'ORIGIN' else result[1]
                     self.source_normal=result[2]; self.source_tangent=result[3]
+                    if self.grab == 'FACE':
+                        previous = obj.get(_OBJECT_FACE_ANCHOR)
+                        self._face_anchor_before = list(previous) if previous is not None else None
+                        self._face_flip_before = copy_opposite_pivot(obj)
+                        original = Matrix([self.original[i:i+4] for i in range(0,16,4)])
+                        self._face_anchor_touched = remember_object_face(
+                            obj, original, self.source_point, self.source_normal, self.source_tangent)
                     self._source=True
                     self._drag_depth=Vector(self.source_point)
                     wx, wy = drag_press(e)
                     self._drag_bias=self._drag_depth-view3d_utils.region_2d_to_location_3d(self._region,self._rv,(wx-self._region.x,wy-self._region.y),self._drag_depth)
                     self.free_point=self.source_point
-                    c.area.header_text_set('Free drag or snap onto target | Release: confirm | Arrows: 90° | X: 180° | F: normals | Wheel: twist | Shift+Wheel: offset | Esc: cancel')
+                    c.area.header_text_set('Free drag or snap onto target | Release: confirm | Arrows: 90° | X: opposite bounds | F: normals | Wheel: twist | Shift+Wheel: offset | Esc: cancel')
             return {'RUNNING_MODAL'}
         if e.type == 'MOUSEMOVE':
             xy = (e.mouse_x,e.mouse_y)
             if xy == self._last_mouse or (not self._valid and self.pivot_drag and (Vector(xy)-Vector(self._press)).length < 2):
                 return {'RUNNING_MODAL'}
             self._last_mouse = xy
-        if e.type == 'LEFTMOUSE' and e.value == 'RELEASE' and not self._valid:
+        if e.type == 'LEFTMOUSE' and e.value == 'RELEASE' and not self._valid and (Vector((e.mouse_x,e.mouse_y))-Vector(self._press)).length < 2:
             c.area.header_text_set(None)
             self.restore(c,obj)
             return {'CANCELLED'}
@@ -591,13 +825,33 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             if e.shift: self.offset += sign*0.001
             else: self.twist += sign*math.radians(5)
         if e.type in {'MOUSEMOVE','F','X','R','LEFT_ARROW','RIGHT_ARROW','UP_ARROW','DOWN_ARROW','WHEELUPMOUSE','WHEELDOWNMOUSE','LEFTMOUSE','LEFT_CTRL','RIGHT_CTRL'}:
-            vertex_target = self.mode == 'VERTEX' or object_vertex_snap_active(c.scene.tool_settings, e.ctrl)
-            result = pick_object_vertex(c,e,obj,self._region,self._rv) if vertex_target else None
+            if e.type == 'LEFTMOUSE' and e.value == 'RELEASE' and self._last_contact is not None and self._last_contact[:2] == ((e.mouse_x,e.mouse_y),bool(e.ctrl)):
+                self.remember_settings(c)
+                return {'FINISHED'}
+            move_only = c.scene.normal_align_object_combined and c.scene.normal_align_object_transform_only
+            vertex_target = not move_only and (self.mode == 'VERTEX' or object_vertex_snap_active(c.scene.tool_settings, e.ctrl))
+            result = pick_object_vertex(c,e,obj,self._region,self._rv,'FACE' if self.grab == 'FACE' and self.mode != 'SMOOTH' else self.mode) if vertex_target else None
             vertex_hit = vertex_target and result is not None
-            if result is None and self.mode != 'VERTEX':
-                result=pick(c,e,self.mode,exclude=obj,region=self._region,rv=self._rv)
+            if not move_only and result is None and self.mode != 'VERTEX':
+                result=pick(c,e,self.mode,exclude=obj,region=self._region,rv=self._rv,fallback_on_miss=True)
+            if not move_only and result is None and self.mode == 'VERTEX':
+                result=pick(c,e,'FACE',exclude=obj,region=self._region,rv=self._rv,fallback_on_miss=True)
+            # X/F9-style adjustments must keep the current surface on a
+            # stationary-cursor ray miss, including when a modifier is toggled.
+            if result is None and not move_only and e.type == 'X' and self._last_contact is not None:
+                last_xy, last_ctrl, last_result = self._last_contact
+                if bool(e.ctrl) == last_ctrl and (Vector((e.mouse_x,e.mouse_y))-Vector(last_xy)).length <= 3:
+                    result = last_result
+            # Keep the last valid contact on a tiny release-only ray miss.
+            if result is None and e.type == 'LEFTMOUSE' and e.value == 'RELEASE' and self._last_contact is not None:
+                last_xy,last_ctrl,last_result = self._last_contact
+                if bool(e.ctrl) == last_ctrl and (Vector((e.mouse_x,e.mouse_y))-Vector(last_xy)).length <= 3:
+                    result = last_result
+            self._last_contact = ((e.mouse_x,e.mouse_y),bool(e.ctrl),result) if result is not None else None
             if c.area:
-                c.area.header_text_set(('Normal Align | Vertex snap + align' if vertex_hit else 'Normal Align | Move / align') + ' | Release: confirm | Esc: cancel')
+                source_label = 'Vertex grab | ' if self.auto_vertex_contact else ''
+                flip_label = ' | X: Opposite surface contact' if self.axis_flip and result is not None else ' | X: Flip'
+                c.area.header_text_set('Normal Align | ' + source_label + ('Vertex snap + align' if vertex_hit else 'Move / align') + flip_label + ' | Release: confirm | Esc: cancel')
             if result is not None:
                 self._valid=True
                 self.snapped=True
@@ -635,6 +889,18 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         return {'RUNNING_MODAL'}
     def restore(self,c,obj):
         obj.matrix_world=Matrix([self.original[i:i+4] for i in range(0,16,4)])
+        if getattr(self, '_face_anchor_touched', False):
+            previous = self._face_anchor_before
+            if previous is None:
+                if _OBJECT_FACE_ANCHOR in obj:
+                    del obj[_OBJECT_FACE_ANCHOR]
+            else:
+                obj[_OBJECT_FACE_ANCHOR] = previous
+            if self._face_flip_before:
+                obj[_OBJECT_PIVOT_FLIPPED] = self._face_flip_before
+            elif _OBJECT_PIVOT_FLIPPED in obj:
+                del obj[_OBJECT_PIVOT_FLIPPED]
+            self._face_anchor_touched = False
     def apply_free(self,c,obj):
         m=Matrix([self.original[i:i+4] for i in range(0,16,4)])
         obj.matrix_world=Matrix.Translation(Vector(self.free_point)-(m.translation if self.grab == 'ORIGIN' else Vector(self.source_point))) @ m
@@ -670,14 +936,42 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             q=sn.rotation_difference(-tn if self.flip else tn)
         q=Quaternion(tn,self.twist) @ q
         q=self.quarter_rotation() @ q
-        p=m.translation.copy() if self.grab == 'ORIGIN' else Vector(self.source_point); target=Vector(self.target_point)+tn*self.offset
-        obj.matrix_world=Matrix.Translation(target) @ q.to_matrix().to_4x4() @ Matrix.Translation(-p) @ m
+        p = m.translation.copy() if self.grab == 'ORIGIN' else Vector(self.source_point)
+        target = Vector(self.target_point) + tn * self.offset
+        rotation = q.to_matrix()
+        if self.axis_flip:
+            cache = getattr(self, '_flip_contact_cache', None)
+            if cache is None:
+                self._flip_contact_cache = cache = {}
+            correction = flipped_mesh_contact_offset(c, obj, m, rotation, p, tn, cache)
+            if correction is None and self.flip_bounds_valid:
+                # Preserve the old conservative fallback for empty/invalid evaluated geometry.
+                corners = [self.flip_bounds[i:i+3] for i in range(0, 24, 3)]
+                correction = object_flip_support_offset(corners, m, rotation, p, tn)
+            if correction is not None:
+                target += tn * correction
+        obj.matrix_world = Matrix.Translation(target) @ rotation.to_4x4() @ Matrix.Translation(-p) @ m
     def remember_settings(self,c):
+        if self.grab == 'FACE' and not self.pivot_drag:
+            obj = bpy.data.objects.get(self.object_name)
+            if obj is not None:
+                original = Matrix([self.original[i:i+4] for i in range(0,16,4)])
+                remember_object_face(obj, original, self.source_point, self.source_normal, self.source_tangent)
+        if c.scene.normal_align_object_combined and c.scene.normal_align_object_transform_only:
+            return
         # Save only user-facing settings, never picked geometry or transforms.
         c.scene.normal_align_v178_mode=self.mode
         # Origin is a per-drag override, not a change to the saved mesh grab mode.
-        if not self.pivot_drag and self.alignment != 'PIVOT':
+        if not self.pivot_drag and (self.grab == 'FACE' or self.alignment != 'PIVOT'):
             c.scene.normal_align_v178_grab=getattr(self,'_saved_grab',self.grab)
+        if self.grab == 'FACE':
+            c.scene.normal_align_v178_heading=self.align_heading
+            c.scene.normal_align_v178_axis=self.normal_axis
+            c.scene.normal_align_v180_up_axis=self.up_axis
+            c.scene.normal_align_v181_world_axis=self.world_axis
+            for name in ('alignment','flip','pitch','yaw','twist','offset','axis_flip'):
+                setattr(c.scene, 'normal_align_object_face_'+name, getattr(self, name))
+            return  # Keep origin-based placement settings independent.
         c.scene.normal_align_v112_alignment=self.alignment
         c.scene.normal_align_v178_axis=self.normal_axis
         c.scene.normal_align_v180_up_axis=self.up_axis
@@ -694,12 +988,25 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         if obj is None or Vector(self.source_normal).length<1e-8 or (self.snapped and Vector(self.target_normal).length<1e-8):
             self.report({'WARNING'},'Use the interactive picker first')
             return {'CANCELLED'}
+        if self.direct_selected:
+            if not self.source_editable(obj) or c.view_layer.objects.get(obj.name) != obj:
+                self.report({'WARNING'}, 'Direct Grab source is no longer editable or visible')
+                return {'CANCELLED'}
+            for selected in tuple(c.selected_objects):
+                if selected != obj:
+                    selected.select_set(False, view_layer=c.view_layer)
+            obj.select_set(True, view_layer=c.view_layer)
+            c.view_layer.objects.active = obj
+        self._flip_contact_cache = {}
         if self.snapped: self.apply_alignment(c,obj)
         else: self.apply_free(c,obj)
         self.remember_settings(c)
         return {'FINISHED'}
     def draw(self,c):
-        draw_alignment_redo(self.layout, self, dict((a,b) for a,b,_ in GRAB_ITEMS)[self.grab])
+        if self.grab == 'FACE':
+            draw_alignment_redo(self.layout, self, 'Auto Vertex (face normal)' if self.auto_vertex_contact else 'Face (origin independent)')
+        else:
+            draw_alignment_redo(self.layout, self, dict((a,b) for a,b,_ in GRAB_ITEMS)[self.grab])
 
 
 def configure_native_snap(context):
@@ -767,6 +1074,7 @@ _history_started = None
 _history_draw_pending = None
 DISPLAY_CACHE_THRESHOLD = 4096
 _repeat_snap = RepeatSnapCache()
+_object_cage_projection_cache = {}
 
 
 @bpy.app.handlers.persistent
@@ -782,6 +1090,8 @@ def invalidate_display_on_edit(scene, depsgraph):
     for update in depsgraph.updates:
         datablock = update.id
         original = getattr(datablock, 'original', datablock)
+        if _object_cage_projection_cache and (isinstance(datablock, bpy.types.Mesh) or getattr(update, 'is_updated_geometry', False)):
+            _object_cage_projection_cache.clear()
         if isinstance(datablock, bpy.types.Mesh):
             if datablock.is_editmode or getattr(original, 'is_editmode', False):
                 edited_update = True
@@ -804,6 +1114,7 @@ def invalidate_display_on_edit(scene, depsgraph):
 def invalidate_display_on_history(*_args):
     global _display_revision
     _display_revision += 1
+    _object_cage_projection_cache.clear()
 
 
 @bpy.app.handlers.persistent
@@ -2167,6 +2478,7 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
         if hasattr(self, "_normal_regions"): del self._normal_regions
         self.last_mouse = None
         self.last_drag_modifiers = None
+        self._last_surface_contact = None
         self.area.header_text_set('Normal Align | Drag to surface | Magnet + Vertex/Edge: geometry snap | Ctrl toggles | Esc: cancel')
         init_edit_preview(self,c)
         # Build target acceleration only when the first actual snap query needs it.
@@ -2396,6 +2708,9 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
         return {'RUNNING_MODAL'}
 
     def apply_drag(self,c,e):
+        previous_mouse = self.last_mouse
+        previous_modifiers = self.last_drag_modifiers
+        previous_contact = getattr(self, "_last_surface_contact", None)
         self.last_mouse = (e.mouse_x,e.mouse_y)
         self.last_drag_modifiers = (e.ctrl,e.shift)
         dest = self.mouse_point(e)+self.bias
@@ -2414,8 +2729,8 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
             elif modes:
                 snapped_mode,result = self.geometry_position_target(c,e,modes)
                 target_mode = snapped_mode or modes[0]
-                if result is None and c.scene.normal_align_component_mode:
-                    target_mode = self.mode
+                if result is None:
+                    target_mode = edit_grab_target_mode(self.mode,ts,e.ctrl)
                     result = self.target(c,e,target_mode)
             else:
                 result = self.target(c,e,target_mode)
@@ -2424,6 +2739,12 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
                 print('Normal Align: target ray cast unavailable:', exc)
                 self._target_warned = True
             result = None
+        if (result is None and not transform_only and previous_contact is not None
+                and e.type == 'LEFTMOUSE' and e.value in {'RELEASE','CLICK'}
+                and previous_mouse is not None and previous_modifiers == (e.ctrl,e.shift)
+                and (Vector(self.last_mouse)-Vector(previous_mouse)).length <= 3):
+            target_mode,result = previous_contact
+        self._last_surface_contact = (target_mode,result) if result is not None else None
         self.redo_target_mode = target_mode
         self.redo_vertex_position = target_mode == 'VERTEX' and bool(modes) and self.vertex_translate_only
         self.redo_snapped = result is not None
@@ -3095,6 +3416,31 @@ class MESH_OT_normal_align_plane_move(bpy.types.Operator):
         col.prop(self, 'distance', index=1, text=self.plane[1])
 
 
+
+
+def active_selected_face_pivot_world(context):
+    """Active selected face center in world space, if available."""
+    obj = context.active_object
+    if obj is None or obj.type != 'MESH' or context.mode != 'EDIT_MESH':
+        return None
+    bm = bmesh.from_edit_mesh(obj.data)
+    face = bm.faces.active
+    if face is None or not face.is_valid or not face.select or face.hide:
+        active = bm.select_history.active
+        if isinstance(active, bmesh.types.BMFace) and active.is_valid and active.select and not active.hide:
+            face = active
+        else:
+            return None
+    return obj.matrix_world @ face.calc_center_median()
+
+
+def linked_xy_scale_pivot(context, fallback=None):
+    """Prefer the active selected face as the anchor pivot for proportional XY cage scaling."""
+    face_pivot = active_selected_face_pivot_world(context)
+    if face_pivot is not None:
+        return face_pivot
+    return None if fallback is None else Vector(fallback)
+
 def connected_transform_pivot(context, selected=None, selection_cache=None):
     obj = context.active_object
     if context.scene.tool_settings.transform_pivot_point == 'ACTIVE_ELEMENT':
@@ -3161,6 +3507,16 @@ def cage_grip_position(bounds, rotation, signs):
     return bounds['center'] + rotation @ Vector(tuple(bounds['half'][i]*signs[i] for i in range(3)))
 
 
+def object_cage_grip_pivot(bounds, rotation, signs):
+    """Anchor each cage grip to its opposite bounding-box feature.
+
+    Face centers hold the opposite plane fixed, edge centers hold the
+    opposite edge fixed, and corners hold the opposite corner fixed.
+    This temporary anchor never replaces the remembered face/vertex pivot.
+    """
+    return cage_grip_position(bounds, rotation, tuple(-sign for sign in signs))
+
+
 def cage_grip_axes(signs, offset, half):
     """A coincident pivot component cannot be scaled from that grip."""
     if any(signs[i] and half[i] < 1e-8 for i in range(3)):
@@ -3178,6 +3534,16 @@ def cage_screen_factors(delta, columns):
     a = columns[0]
     if len(columns) == 1:
         return (delta.dot(a)/max(a.dot(a), 16.0),)
+    if len(columns) == 3:
+        # Two screen coordinates cannot uniquely specify three factors.
+        # Damped minimum-norm solution keeps the fallback stable.
+        xx = sum(v[0]*v[0] for v in columns) + 16.0
+        yy = sum(v[1]*v[1] for v in columns) + 16.0
+        xy = sum(v[0]*v[1] for v in columns)
+        det = xx*yy-xy*xy
+        u = (yy*delta[0]-xy*delta[1])/det
+        v = (xx*delta[1]-xy*delta[0])/det
+        return tuple(col[0]*u+col[1]*v for col in columns)
     b = columns[1]
     aa, bb, ab = a.dot(a)+16.0, b.dot(b)+16.0, a.dot(b)
     det = aa*bb-ab*ab
@@ -3185,9 +3551,14 @@ def cage_screen_factors(delta, columns):
     return ((bb*da-ab*db)/det, (aa*db-ab*da)/det)
 
 
-def cage_vertex_factors(axis, grip_offset, target_offset):
+def cage_vertex_factors(axis, grip_offset, target_offset, link_xy=False):
     """Solve constrained scale from the original, signed grip lever arms."""
-    if axis == 'UNIFORM':
+    if axis == 'XY' and link_xy:
+        den = grip_offset.x**2 + grip_offset.y**2
+        if den < 1e-16: return None
+        factor = (grip_offset.x*target_offset.x + grip_offset.y*target_offset.y)/den
+        values = (factor,factor)
+    elif axis == 'UNIFORM':
         den = grip_offset.dot(grip_offset)
         if den < 1e-16:
             return None
@@ -3295,6 +3666,8 @@ class LocalEditSurface:
         elif token is not None and force and getattr(normal_align_preferences(bpy.context), 'profile_idle', False):
             print('[Normal Align drag] stationary BVH rebuild: ray intersects previous source geometry')
         started = perf_counter()
+        bm.faces.index_update()
+        bm.faces.ensure_lookup_table()
         tree = BVHTree.FromBMesh(bm)
         self.trees[key] = tree
         self.reused_trees.discard(key)
@@ -3372,6 +3745,7 @@ class LocalEditSurface:
 
     def candidates(self, context, event, region, rv, xy, modes, frames, fallback_on_miss):
         radius = (20.0 if frames else 14.0)*max(1.0,context.preferences.system.ui_scale)
+        face_normals = frames and context.scene.normal_align_v178_mode == 'FACE'
         hits, seen = [], set()
         origin = view3d_utils.region_2d_to_origin_3d(region,rv,xy)
         direction = view3d_utils.region_2d_to_vector_3d(region,rv,xy)
@@ -3400,9 +3774,11 @@ class LocalEditSurface:
             key=ob.data.as_pointer(),face
             if key in local_faces: continue
             local_faces[key]=entry
+        # First record all directly hit faces, then add their neighbors.
+        for (mesh_key,face),entry in list(local_faces.items()):
             for edge in face.edges:
                 for neighbor in edge.link_faces:
-                    if self.stationary(neighbor,entry[-1]): local_faces[(key[0],neighbor)]=entry
+                    if self.stationary(neighbor,entry[-1]): local_faces.setdefault((mesh_key,neighbor),entry)
         for (_,face),entry in local_faces.items():
             ob,_,mat,_,nm,_,excluded=entry
             if 'FACE_CENTER' in modes:
@@ -3416,7 +3792,7 @@ class LocalEditSurface:
                     point=mat @ v.co
                     sp=view3d_utils.location_3d_to_region_2d(region,rv,point)
                     if sp is None or (sp-xy).length_squared>radius*radius: continue
-                    n=(nm @ v.normal).normalized()
+                    n=(nm @ (face.normal if face_normals else v.normal)).normalized()
                     t=surface_frame(n,mat.to_quaternion()).col[0].copy() if n.length_squared>1e-12 else mat.to_quaternion() @ Vector((1,0,0))
                     add('VERTEX',(ob,point,n,t))
             for mode in ('EDGE','EDGE_MIDPOINT'):
@@ -3430,7 +3806,7 @@ class LocalEditSurface:
                     if sa is None or sb is None or (b-a).length_squared<1e-20 or (segment_point(xy,sa,sb)-xy).length_squared>radius*radius: continue
                     point,sp=screen_edge_point(region,rv,xy,a,b,sa,sb,mode=='EDGE_MIDPOINT')
                     if point is None or sp is None or (sp-xy).length_squared>radius*radius: continue
-                    n=sum(((nm @ f.normal).normalized() for f in edge.link_faces if self.stationary(f,excluded)),Vector((0,0,0)))
+                    n=(nm @ face.normal).normalized() if face_normals else sum(((nm @ f.normal).normalized() for f in edge.link_faces if self.stationary(f,excluded)),Vector((0,0,0)))
                     add(mode,(ob,point,n.normalized(),(b-a).normalized()))
         ts=context.scene.tool_settings
         # Avoid scene depsgraph/ray queries altogether for a single edited
@@ -3439,7 +3815,7 @@ class LocalEditSurface:
             for mode in modes:
                 for dx,dy in offsets[:5]:
                     sample=xy+Vector((dx,dy))*radius
-                    frame=pick(context,event,mode,exclude=self.edited,region=region,rv=rv,window_xy=(sample.x+region.x,sample.y+region.y),fallback_on_miss=fallback_on_miss,edge_screen=mode!='VERTEX',edge_query_xy=xy,external_only=True)
+                    frame=pick(context,event,mode,exclude=self.edited,region=region,rv=rv,window_xy=(sample.x+region.x,sample.y+region.y),fallback_on_miss=fallback_on_miss,edge_screen=mode!='VERTEX',edge_query_xy=xy,external_only=True,normal_mode='FACE' if face_normals else None)
                     if frame is None: continue
                     ob=frame[0]
                     if ob in self.edited or ob.original in self.edited or not ob.visible_get() or (getattr(ts,'use_snap_selectable',False) and ob.hide_select): continue
@@ -3485,7 +3861,7 @@ class CageVertexTargets:
                 world = mat @ v.co
                 # Defer target normals and tangent frames until the cursor
                 # is actually close. BMesh references live only in this drag.
-                frame = (ob,v,normal_matrix,rotation) if frames else None
+                frame = (ob,v,normal_matrix,rotation,excluded) if frames else None
                 self.cells.setdefault(key, []).append((screen, world, frame))
 
     def cell(self, xy):
@@ -3500,8 +3876,12 @@ class CageVertexTargets:
             d = (screen - xy).length_squared
             if d <= radius_sq:
                 if self.frames and frame is not None and isinstance(frame[1],bmesh.types.BMVert):
-                    ob,v,nm,rot = frame
+                    ob,v,nm,rot,excluded = frame
                     n = nm @ v.normal
+                    if context.scene.normal_align_v178_mode == 'FACE':
+                        direction = view3d_utils.region_2d_to_vector_3d(self.region,self.rv,xy)
+                        normals = [(nm@f.normal).normalized() for f in v.link_faces if LocalEditSurface.stationary(f,excluded)]
+                        if normals: n = min(normals,key=lambda normal:normal.dot(direction))
                     if n.length_squared > 1e-12:
                         n.normalize()
                         tangent = surface_frame(n,rot).col[0].copy()
@@ -3522,7 +3902,7 @@ class CageVertexTargets:
                 result = pick(context, event, 'VERTEX', exclude=self.edited,
                               region=self.region, rv=self.rv,
                               window_xy=(sample.x+self.region.x, sample.y+self.region.y),
-                              fallback_on_miss=fallback_on_miss)
+                              fallback_on_miss=fallback_on_miss,normal_mode=context.scene.normal_align_v178_mode if self.frames else None)
                 if result is None: continue
                 ob, world = result[:2]
                 if ob in self.edited or ob.original in self.edited or not ob.visible_get(): continue
@@ -3609,9 +3989,11 @@ class EdgeSnapTargets:
                     if point is None or sp is None or (sp-xy).length_squared > self.radius**2: continue
                     n=Vector((0,0,0)); t=(b-a).normalized()
                     if self.frames:
-                        for face in edge.link_faces:
-                            if not face.hide and not any(v.hide or v in excluded for v in face.verts):
-                                n += (nm@face.normal).normalized()
+                        normals = [(nm@face.normal).normalized() for face in edge.link_faces if LocalEditSurface.stationary(face,excluded)]
+                        if normals and context.scene.normal_align_v178_mode == 'FACE':
+                            n = min(normals,key=lambda normal:normal.dot(direction))
+                        else:
+                            for normal in normals: n += normal
                         if n.length_squared>1e-12: n.normalize()
                     add((ob,point,n,t),sp)
         ts=context.scene.tool_settings
@@ -3619,7 +4001,7 @@ class EdgeSnapTargets:
             for dx,dy in ((0,0),(.65,0),(-.65,0),(0,.65),(0,-.65)):
                 sample=xy+Vector((dx,dy))*self.radius
                 frame=pick(context,event,mode,exclude=self.edited,region=self.region,rv=self.rv,
-                           window_xy=(sample.x+self.region.x,sample.y+self.region.y),fallback_on_miss=fallback_on_miss,edge_screen=True,edge_query_xy=xy)
+                           window_xy=(sample.x+self.region.x,sample.y+self.region.y),fallback_on_miss=fallback_on_miss,edge_screen=True,edge_query_xy=xy,normal_mode=context.scene.normal_align_v178_mode if self.frames else None)
                 if frame is None: continue
                 ob,point=frame[:2]
                 if ob in self.edited or ob.original in self.edited or not ob.visible_get(): continue
@@ -3717,9 +4099,11 @@ class MESH_OT_normal_align_duplicate_connected(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def shape_scale_factors(axis, factor, factor_v=1.0):
+def shape_scale_factors(axis, factor, factor_v=1.0, factor_w=1.0):
     if axis == 'UNIFORM':
         return (factor, factor, factor)
+    if axis == 'XYZ':
+        return (factor, factor_v, factor_w)
     factors = [1.0]*3
     factors['XYZ'.index(axis[0])] = factor
     if axis in {'XY','YZ','XZ'}:
@@ -3822,6 +4206,16 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
                 if axes is None: return {'CANCELLED'}
                 self.axis = axes
             self.planar_scale = self.operation == 'SCALE' and self.axis in {'XY','YZ','XZ'}
+            self.link_xy = self.is_cage_drag and self.axis == 'XY' and c.scene.normal_align_cage_link_xy
+            if self.link_xy:
+                linked_pivot = linked_xy_scale_pivot(c, self.pivot)
+                if linked_pivot is not None and (linked_pivot - self.pivot).length > 1e-9:
+                    self.pivot = linked_pivot
+                    self.grip_offset = basis.transposed() @ (self.grip - self.pivot)
+                    axes = cage_grip_axes(signs, self.grip_offset, bounds['half'])
+                    if axes is None:
+                        return {'CANCELLED'}
+                    self.axis = axes
             if self.planar_scale and not self.is_cage_drag:
                 bounds = scale_cage_bounds(c, Quaternion(self.redo_basis).to_matrix(), selected, self.pivot, expanded=self.meshes)
                 if bounds is None: return {'CANCELLED'}
@@ -3853,12 +4247,16 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
                 self.cage_plane_start = None
                 if self.axis == 'UNIFORM':
                     self.cage_columns.append(screen_grip-self.screen)
+                elif self.link_xy:
+                    lever = basis @ Vector((self.grip_offset.x,self.grip_offset.y,0))
+                    tip = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.grip+lever)
+                    self.cage_columns.append(tip-screen_grip if tip is not None else Vector((0,0)))
                 else:
                     for a in self.axis:
                         i = 'XYZ'.index(a)
                         tip = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.grip + basis.col[i]*self.grip_offset[i])
                         self.cage_columns.append(tip-screen_grip if tip is not None else Vector((0,0)))
-                if self.planar_scale:
+                if self.planar_scale and not self.link_xy:
                     i,j = ('XYZ'.index(a) for a in self.axis)
                     self.scale_u,self.scale_v = basis.col[i].copy(),basis.col[j].copy()
                     self.scale_n = self.scale_u.cross(self.scale_v).normalized()
@@ -3903,7 +4301,7 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
         if not modes: return None
         basis = Quaternion(self.redo_basis).normalized().to_matrix()
         for mode,target in geometry_snap_candidates(self,c,e,xy,modes):
-            values = cage_vertex_factors(self.axis,self.grip_offset,basis.transposed() @ (target-self.pivot))
+            values = cage_vertex_factors(self.axis,self.grip_offset,basis.transposed() @ (target-self.pivot),self.link_xy)
             if values is not None:
                 self.cage_snap_mode = mode
                 return values
@@ -3932,6 +4330,7 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
                         raw = self.cage_last_raw
                 else:
                     delta = cage_screen_factors(xy-self.cage_fallback_start,self.cage_columns)
+                    if self.link_xy: delta = (delta[0],delta[0])
                     raw = tuple(a+b for a,b in zip(self.cage_fallback_raw,delta))
                 self.cage_last_raw = raw
             elif self.planar_scale:
@@ -4037,6 +4436,1014 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
             self.layout.prop(self,'factor')
 
 
+_OBJECT_FACE_ANCHOR = '_normal_align_grabbed_face_v1'
+_OBJECT_PIVOT_FLIPPED = '_normal_align_opposite_pivot_v1'
+
+
+def copy_opposite_pivot(obj):
+    # Old scenes stored a boolean; new scenes store a mesh-local point.
+    value = obj.get(_OBJECT_PIVOT_FLIPPED, False)
+    if isinstance(value, (bool, int)):
+        return bool(value)
+    try:
+        point = list(value)
+        return point if len(point) == 3 and all(math.isfinite(x) for x in point) else False
+    except (TypeError, ValueError):
+        return False
+
+
+def restore_opposite_pivot(obj, value):
+    if value:
+        obj[_OBJECT_PIVOT_FLIPPED] = value
+    elif _OBJECT_PIVOT_FLIPPED in obj:
+        del obj[_OBJECT_PIVOT_FLIPPED]
+
+
+def invertible_object_matrix(matrix):
+    # An absolute determinant rejects perfectly valid small-scale objects.
+    # Test the normalized axes instead, retaining rejection of singular TRS.
+    linear = matrix.to_3x3()
+    lengths = [linear.col[i].length for i in range(3)]
+    if any(not math.isfinite(n) or n < 1e-12 for n in lengths):
+        return False
+    a, b, c = (linear.col[i] / lengths[i] for i in range(3))
+    return abs(a.dot(b.cross(c))) > 1e-7
+
+
+def remember_object_face(obj, original, point, normal, tangent):
+    """Store the grabbed surface in mesh-local space as part of the undoable operation."""
+    linear = original.to_3x3()
+    if not invertible_object_matrix(original) or not obj.is_editable:
+        return False
+    local_point = original.inverted() @ Vector(point)
+    local_normal = (linear.transposed() @ Vector(normal)).normalized()
+    local_tangent = (linear.inverted() @ Vector(tangent)).normalized()
+    if local_normal.length < 1e-8 or local_tangent.length < 1e-8:
+        return False
+    stored = list(local_point) + list(local_normal) + list(local_tangent)
+    if not all(math.isfinite(v) for v in stored):
+        return False
+    obj[_OBJECT_FACE_ANCHOR] = stored
+    # A new direct face/vertex grab starts at the actual picked contact.
+    if _OBJECT_PIVOT_FLIPPED in obj:
+        del obj[_OBJECT_PIVOT_FLIPPED]
+    return True
+
+
+def stable_local_face_axis(values):
+    """Remove tiny ray/transform round-off from genuinely axial face directions.
+
+    Never quantize an intentionally oblique face or edge heading.
+    """
+    v = Vector(values).normalized()
+    i = max(range(3), key=lambda j: abs(v[j]))
+    if v.length_squared > 0.0 and sum(v[j]**2 for j in range(3) if j != i) <= 1e-10:
+        axial = Vector((0.0, 0.0, 0.0))
+        axial[i] = 1.0 if v[i] >= 0.0 else -1.0
+        return axial
+    return v
+
+
+def object_grabbed_face_frame(context):
+    """Return the remembered face center and current orthonormal world frame."""
+    obj = context.active_object
+    scene = context.scene
+    if obj is None or not scene.normal_align_object_combined or scene.normal_align_v178_grab != 'FACE':
+        return None
+    stored = obj.get(_OBJECT_FACE_ANCHOR)
+    if stored is None or len(stored) != 9 or not all(math.isfinite(v) for v in stored):
+        return None
+    world = obj.matrix_world
+    linear = world.to_3x3()
+    if not invertible_object_matrix(world):
+        return None
+    local_normal = stable_local_face_axis(stored[3:6])
+    local_tangent = stable_local_face_axis(stored[6:9])
+    normal = linear.inverted().transposed() @ local_normal
+    tangent = linear @ local_tangent
+    if normal.length < 1e-8 or tangent.length < 1e-8:
+        return None
+    return world @ Vector(stored[:3]), edge_frame(normal, tangent)
+
+
+def opposite_face_pivot(frame, bounds):
+    """Center of the negative-Z bounding face; preserve X heading, reverse Y/Z."""
+    point, basis = frame
+    center = bounds['center'] - basis.col[2] * bounds['half'].z
+    return center, edge_frame(-basis.col[2], basis.col[0])
+
+
+def object_transform_face_frame(context):
+    """Effective face frame, independent of the original grabbed contact."""
+    face = object_grabbed_face_frame(context)
+    if face is None:
+        return None
+    obj = context.active_object
+    flipped = copy_opposite_pivot(obj)
+    if not flipped:
+        return face
+    if isinstance(flipped, list):
+        return obj.matrix_world @ Vector(flipped), edge_frame(-face[1].col[2], face[1].col[0])
+    # Compatibility with 2.0.51 scenes that stored only a boolean.
+    try:
+        bounds = object_cage_bounds(context, face[1], face[0], objects=(obj,))
+    except (ValueError, RuntimeError, ReferenceError):
+        return face
+    return opposite_face_pivot(face, bounds) if bounds is not None else face
+
+
+def object_gizmo_frame(context):
+    """Resolve one coherent pivot and orientation for display and transforms."""
+    face = object_transform_face_frame(context)
+    obj = context.active_object
+    origin = face[0] if face is not None else obj.matrix_world.translation.copy()
+    if context.scene.normal_align_object_combined:
+        orientation = context.scene.normal_align_object_orientation
+        if orientation == 'GLOBAL':
+            return origin, Matrix.Identity(3)
+        if orientation == 'LOCAL' and face is not None:
+            return origin, face[1]
+    return origin, obj.matrix_world.to_quaternion().normalized().to_matrix()
+
+
+def object_gizmo_pivot(context):
+    return object_gizmo_frame(context)[0]
+
+
+def object_gizmo_rotation(context):
+    return object_gizmo_frame(context)[1]
+
+
+def object_face_scale_active(context):
+    return (context.scene.normal_align_object_orientation == 'LOCAL'
+            and object_grabbed_face_frame(context) is not None)
+
+
+def object_scale_targets(context):
+    """Auto/Face is a single grabbed-object transform, like face placement."""
+    if object_face_scale_active(context):
+        ob = context.active_object
+        return [ob] if ob.is_editable and ob.select_get() else []
+    return [ob for ob in context.selected_editable_objects if ob.type == 'MESH']
+
+
+def mesh_projection_extents(mesh, directions):
+    """Exact local support bounds in three unit directions, without Python per-vertex work on the fast path."""
+    if not len(mesh.vertices):
+        return None
+    if np is not None:
+        coords = np.empty(len(mesh.vertices)*3, dtype=np.float32)
+        mesh.vertices.foreach_get('co', coords)
+        coords = coords.reshape((-1, 3))
+        axes = np.array([tuple(d) for d in directions], dtype=np.float64)
+        lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+        for start in range(0, len(coords), 65536):
+            proj = coords[start:start+65536] @ axes.T
+            lo = np.minimum(lo, proj.min(axis=0))
+            hi = np.maximum(hi, proj.max(axis=0))
+        return tuple(lo), tuple(hi)
+    lo, hi = [float('inf')]*3, [float('-inf')]*3
+    for v in mesh.vertices:
+        for i, d in enumerate(directions):
+            x = d.dot(v.co)
+            lo[i] = min(lo[i], x); hi[i] = max(hi[i], x)
+    return tuple(lo), tuple(hi)
+
+
+def object_cage_bounds(context, rotation, origin, objects=None):
+    """Tight evaluated mesh bounds in the same frame used by the scale operator.
+
+    An existing local AABB is exact only for axis-aligned projections. Cache
+    support intervals for oblique axes; object translation and scale magnitude
+    alone do not require traversing vertices again.
+    """
+    inv = rotation.transposed()
+    lo, hi = [float('inf')]*3, [float('-inf')]*3
+    deps = context.evaluated_depsgraph_get()
+    for ob in (object_scale_targets(context) if objects is None else objects):
+        ev = ob.evaluated_get(deps)
+        mesh = ev.data
+        if mesh is None or not len(mesh.vertices):
+            continue
+        linear = inv @ ev.matrix_world.to_3x3()
+        shift = inv @ (ev.matrix_world.translation-origin)
+        rows = [Vector(row) for row in linear]
+        # A signed permutation/scale maps the local bounding box exactly.
+        if all(sum(abs(x) > 1e-7 * max(row.length, 1e-20) for x in row) <= 1 for row in rows):
+            for corner in ev.bound_box:
+                v = linear @ Vector(corner) + shift
+                for i in range(3):
+                    lo[i] = min(lo[i], v[i]); hi[i] = max(hi[i], v[i])
+            continue
+        lengths = [row.length for row in rows]
+        directions = [row / n if n > 1e-20 else Vector((0,0,0)) for row,n in zip(rows,lengths)]
+        key = (deps.as_pointer(), ob.as_pointer(), mesh.as_pointer(), len(mesh.vertices),
+               tuple(round(x, 10) for d in directions for x in d))
+        intervals = _object_cage_projection_cache.get(key)
+        if intervals is None:
+            intervals = mesh_projection_extents(mesh, directions)
+            if intervals is None: continue
+            if len(_object_cage_projection_cache) >= 32:
+                _object_cage_projection_cache.clear()
+            _object_cage_projection_cache[key] = intervals
+        low, high = intervals
+        for i in range(3):
+            lo[i] = min(lo[i], low[i]*lengths[i]+shift[i])
+            hi[i] = max(hi[i], high[i]*lengths[i]+shift[i])
+    if not all(math.isfinite(x) for x in lo+hi):
+        return None
+    low, high = Vector(lo), Vector(hi)
+    return {'pivot': origin.copy(), 'center': origin + rotation @ ((low+high)*.5), 'half': (high-low)*.5}
+
+
+def cage_ray_parameters(grip, levers, ray_origin, ray_direction, view_normal=None):
+    """Solve the actual 3D grip constraint rather than a projected 2D derivative."""
+    d = ray_direction.normalized()
+    if len(levers) == 1:
+        v = levers[0]
+        denom = v.dot(v) - v.dot(d)**2
+        if denom < max(v.dot(v)*.01, 1e-20): return None
+        delta = ray_origin-grip
+        return ((delta.dot(v)-delta.dot(d)*v.dot(d))/denom,)
+    if len(levers) == 3:
+        # Free corners follow the cursor in a fixed view-facing plane.
+        # Resolve that displacement into the three signed cage lever arms.
+        if view_normal is None or abs(view_normal.dot(d)) < .12:
+            return None
+        hit = ray_plane_hit(grip, view_normal, ray_origin, d)
+        if hit is None or any(v.dot(v) < 1e-20 for v in levers):
+            return None
+        delta = hit-grip
+        return tuple(delta.dot(v)/v.dot(v) for v in levers)
+    a,b = levers
+    n = a.cross(b)
+    if n.length < 1e-16: return None
+    n.normalize()
+    if abs(n.dot(d)) < .12: return None
+    hit = ray_plane_hit(grip,n,ray_origin,d)
+    if hit is None: return None
+    delta = hit-grip
+    return (delta.dot(a)/a.dot(a), delta.dot(b)/b.dot(b))
+
+
+class OBJECT_OT_normal_align_face_anchor(bpy.types.Operator):
+    bl_idname = 'object.normal_align_face_anchor'
+    bl_label = 'Pick Normal Align Face Pivot'
+    bl_description = 'Set the grabbed-face gizmo pivot without moving the object or changing its origin'
+    bl_options = {'UNDO', 'INTERNAL'}
+
+    @classmethod
+    def poll(cls, c):
+        return (c.mode == 'OBJECT' and c.active_object is not None
+                and c.active_object.type == 'MESH' and c.active_object.select_get()
+                and c.scene.normal_align_object_combined
+                and c.scene.normal_align_v178_grab == 'FACE'
+                and normal_align_tool_active(c, 'OBJECT'))
+
+    def invoke(self, c, e):
+        obj = c.active_object
+        # First confirm the visible hit belongs to the active object. Do not
+        # intercept clicks on other objects or through an occluding surface.
+        hit = pick(c, e, 'FACE')
+        if hit is None or (hit[0] != obj and hit[0].original != obj):
+            return {'PASS_THROUGH'}
+        face, _ = pick_object_grab(c, e, obj, 'FACE', 'FACE', c.region, c.region_data)
+        if face is None:
+            return {'PASS_THROUGH'}
+        if not remember_object_face(obj, obj.matrix_world.copy(), *face[1:4]):
+            return {'PASS_THROUGH'}
+        c.area.tag_redraw()
+        return {'FINISHED'}
+
+
+class OBJECT_OT_normal_align_flip_pivot(bpy.types.Operator):
+    bl_idname = 'object.normal_align_flip_pivot'
+    bl_label = 'Flip Pivot'
+    bl_description = ('Move the combined gizmo to the opposite bounding-box face along the grabbed normal; '
+                      'click again to restore the original contact. Does not move the object or edit its origin')
+    bl_options = {'UNDO', 'INTERNAL'}
+
+    @classmethod
+    def poll(cls, c):
+        obj = c.active_object
+        return (c.mode == 'OBJECT' and obj is not None and obj.type == 'MESH'
+                and obj.is_editable and obj.select_get() and object_grabbed_face_frame(c) is not None)
+
+    def execute(self, c):
+        obj = c.active_object
+        if obj.get(_OBJECT_PIVOT_FLIPPED, False):
+            del obj[_OBJECT_PIVOT_FLIPPED]
+        else:
+            face = object_grabbed_face_frame(c)
+            if face is None:
+                return {'CANCELLED'}
+            try:
+                bounds = object_cage_bounds(c, face[1], face[0], objects=(obj,))
+            except (ValueError, RuntimeError, ReferenceError):
+                bounds = None
+            if bounds is None or bounds['half'].z < 1e-10:
+                self.report({'WARNING'}, 'No usable opposite bounding face')
+                return {'CANCELLED'}
+            point, _ = opposite_face_pivot(face, bounds)
+            obj[_OBJECT_PIVOT_FLIPPED] = list(obj.matrix_world.inverted() @ point)
+        redraw_gizmo_viewports(None, c)
+        return {'FINISHED'}
+
+
+def draw_flip_pivot(layout, context):
+    if context.scene.normal_align_object_combined and context.scene.normal_align_v178_grab == 'FACE':
+        ob = context.active_object
+        layout.operator('object.normal_align_flip_pivot', text='Flip Pivot',
+                        depress=bool(ob is not None and ob.get(_OBJECT_PIVOT_FLIPPED, False)))
+
+
+def object_rotation_axis(context, axis):
+    """Use exactly the frame used by the visible Object Mode gizmo."""
+    if axis == 'VIEW':
+        return (context.region_data.view_rotation @ Vector((0,0,1))).normalized()
+    return object_gizmo_rotation(context).col['XYZ'.index(axis)].normalized()
+
+
+def object_rotation_basis(original_world, original_basis, pivot, axis, angle):
+    """Rigid world rotation around a fixed pivot, expressed in parent space."""
+    rotation = Quaternion(axis, angle).to_matrix().to_4x4()
+    transform = Matrix.Translation(pivot) @ rotation @ Matrix.Translation(-pivot)
+    parent_inverse = original_basis @ original_world.inverted()
+    return parent_inverse @ transform @ original_world
+
+
+class OBJECT_OT_normal_align_rotate(bpy.types.Operator):
+    bl_idname = 'object.normal_align_rotate'
+    bl_label = 'Normal Align Object Rotation'
+    bl_description = 'Rotate around the displayed ring axis and grabbed-face pivot'
+    bl_options = {'UNDO', 'BLOCKING'}
+    axis: EnumProperty(items=[(a,a,'Rotate around displayed '+a+' axis') for a in ('X','Y','Z','VIEW')], default='Z', options={'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls,c):
+        return (c.mode == 'OBJECT' and c.active_object is not None and c.active_object.select_get()
+                and c.area is not None and c.area.type == 'VIEW_3D' and c.region_data is not None)
+
+    def mouse(self,e):
+        return Vector((e.mouse_x-self.region.x,e.mouse_y-self.region.y))
+
+    def radial(self,xy):
+        o = view3d_utils.region_2d_to_origin_3d(self.region,self.rv,xy)
+        d = view3d_utils.region_2d_to_vector_3d(self.region,self.rv,xy)
+        if abs(d.dot(self.normal)) < .12:
+            return None
+        hit = ray_plane_hit(self.pivot,self.normal,o,d)
+        if hit is None or (hit-self.pivot).length < 1e-8:
+            return None
+        return (hit-self.pivot).normalized()
+
+    def invoke(self,c,e):
+        self.area,self.region,self.rv = c.area,c.region,c.region_data
+        if self.region is None or self.region.type != 'WINDOW':
+            return {'CANCELLED'}
+        self.pivot = object_gizmo_pivot(c)
+        self.normal = object_rotation_axis(c,self.axis)
+        # Freeze the displayed axis and anchor at press; never resolve them
+        # from Blender's native Local orientation during a drag.
+        selected = set(object_scale_targets(c) if object_face_scale_active(c) else c.selected_editable_objects)
+        if not selected:
+            return {'CANCELLED'}
+        for ob in selected:
+            if (any(ob.lock_location) or any(ob.lock_rotation) or getattr(ob,'lock_rotation_w',False)
+                    or any(not co.mute and co.influence > 0 for co in ob.constraints)):
+                self.report({'WARNING'},'Anchored rotation requires unlocked location/rotation and no active constraints: '+ob.name)
+                return {'CANCELLED'}
+        self.originals = []
+        for ob in selected:
+            parent = ob.parent
+            while parent is not None and parent not in selected:
+                parent = parent.parent
+            if parent is not None:
+                continue
+            world,basis = ob.matrix_world.copy(),ob.matrix_basis.copy()
+            if abs(world.to_3x3().determinant()) < 1e-12 or abs(basis.to_3x3().determinant()) < 1e-12:
+                self.report({'WARNING'},'Cannot rotate an object with a singular transform: '+ob.name)
+                return {'CANCELLED'}
+            self.originals.append((ob,world,basis))
+        if not self.originals:
+            return {'CANCELLED'}
+        self.screen = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.pivot)
+        if self.screen is None:
+            return {'CANCELLED'}
+        self.last_mouse = self.mouse(e)
+        self.last_vector = self.radial(self.last_mouse)
+        self.raw_angle = self.angle = 0.0
+        self.precision = TransformPrecision((0.0,))
+        self.changed = self.blocked = False
+        # For edge-on rings, use a stable screen tangent rather than an
+        # unrelated rotation axis. A projected front radial supplies its sign.
+        toward = self.rv.view_rotation @ Vector((0,0,1))
+        front = toward-self.normal*toward.dot(self.normal)
+        if front.length < 1e-8:
+            front = self.normal.orthogonal()
+        front.normalize()
+        tangent = self.normal.cross(front).normalized()
+        unit = (view3d_utils.region_2d_to_location_3d(self.region,self.rv,self.screen+Vector((64,0)),self.pivot)-self.pivot).length
+        tip = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.pivot+tangent*unit)
+        projected = tip-self.screen if tip is not None else Vector((0,0))
+        self.screen_tangent = projected.normalized() if projected.length > 1e-5 else Vector((1,0))
+        self.screen_radius = max(24.0,(self.last_mouse-self.screen).length)
+        self.area.header_text_set('Normal Align | Rotate '+self.axis+' | Shift: precision | Ctrl: increment | Esc: cancel')
+        c.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def cleanup(self):
+        try:
+            self.area.header_text_set(None)
+            self.area.tag_redraw()
+        except (ReferenceError,RuntimeError):
+            pass
+
+    def cancel(self,c):
+        try:
+            if self.changed:
+                for ob,_,basis in self.originals:
+                    ob.matrix_basis = basis
+        finally:
+            self.cleanup()
+
+    def drag(self,c,e):
+        xy = self.mouse(e)
+        if xy != self.last_mouse:
+            radial = self.radial(xy)
+            if radial is not None and self.last_vector is not None:
+                self.raw_angle += math.atan2(self.normal.dot(self.last_vector.cross(radial)),self.last_vector.dot(radial))
+            else:
+                self.raw_angle += (xy-self.last_mouse).dot(self.screen_tangent)/self.screen_radius
+            self.last_vector = radial
+            self.last_mouse = xy
+        ts = c.scene.tool_settings
+        increment = ('INCREMENT' in (set(getattr(ts,'snap_elements',()))|set(getattr(ts,'snap_elements_base',())))
+                     and getattr(ts,'use_snap_rotate',True) and ts.use_snap)
+        value = self.precision.update((self.raw_angle,),bool(increment) != bool(e.ctrl),e.shift,math.radians(5),math.radians(1))
+        if value is None:
+            return
+        angle = value[0]
+        if abs(angle-self.angle)<1e-9 and not self.blocked:
+            return
+        pending = []
+        self.blocked = False
+        for ob,world,basis in self.originals:
+            result = object_rotation_basis(world,basis,self.pivot,self.normal,angle)
+            # A nonuniformly scaled parent may require shear to encode an
+            # exact world rotation. Do not silently rotate about another axis.
+            cols = [result.to_3x3().col[i].normalized() for i in range(3)]
+            if any(abs(cols[i].dot(cols[j])) > 2e-5 for i in range(3) for j in range(i+1,3)):
+                self.blocked = True
+                self.area.header_text_set('Normal Align | Exact rotation would require parent-space shear | Apply parent scale or cancel')
+                return
+            pending.append((ob,result))
+        self.changed = True
+        for ob,result in pending:
+            ob.matrix_basis = result
+        self.angle = angle
+        self.area.header_text_set('Normal Align | Rotate '+self.axis+' | %.2f°' % math.degrees(angle)+transform_modifier_hint(e)+' | Release: confirm | Esc: cancel')
+        self.area.tag_redraw()
+
+    def modal(self,c,e):
+        try:
+            if c.mode != 'OBJECT' or e.type == 'WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE'} and e.value=='PRESS'):
+                self.cancel(c); return {'CANCELLED'}
+            if e.type == 'MOUSEMOVE' or e.type in _TRANSFORM_MODIFIER_EVENTS:
+                self.drag(c,e)
+            elif (e.type=='LEFTMOUSE' and e.value in {'RELEASE','CLICK'}) or (e.type in {'RET','NUMPAD_ENTER'} and e.value=='PRESS'):
+                if e.type=='LEFTMOUSE': self.drag(c,e)
+                if self.blocked or not self.changed or abs(self.angle)<1e-9:
+                    self.cancel(c); return {'CANCELLED'}
+                self.cleanup(); return {'FINISHED'}
+            return {'RUNNING_MODAL'}
+        except Exception as exc:
+            try: self.cancel(c)
+            except Exception: pass
+            self.report({'ERROR'},'Object Rotation: '+str(exc)); return {'CANCELLED'}
+
+
+def object_move_basis(original_world, original_basis, delta):
+    """Translate in world coordinates without decomposing rotation or scale."""
+    result = original_basis.copy()
+    parent_inverse = original_basis.to_3x3() @ original_world.to_3x3().inverted()
+    result.translation = original_basis.translation + parent_inverse @ delta
+    return result
+
+
+class OBJECT_OT_normal_align_handle_transform(bpy.types.Operator):
+    bl_idname = 'object.normal_align_handle_transform'
+    bl_label = 'Normal Align Handle Transform'
+    bl_description = 'Move along the displayed gizmo axes without changing object rotation or scale'
+    bl_options = {'UNDO', 'BLOCKING'}
+    operation: EnumProperty(items=[('MOVE','Move',''),('ROTATE','Rotate',''),('SCALE','Scale','')], default='MOVE', options={'SKIP_SAVE'})
+    axis: StringProperty(default='X', options={'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, c):
+        return (c.mode == 'OBJECT' and c.active_object is not None and c.active_object.select_get()
+                and c.area is not None and c.area.type == 'VIEW_3D' and c.region_data is not None)
+
+    def mouse(self, e):
+        return Vector((e.mouse_x-self.region.x,e.mouse_y-self.region.y))
+
+    def parameters(self, xy):
+        origin = view3d_utils.region_2d_to_origin_3d(self.region,self.rv,xy)
+        direction = view3d_utils.region_2d_to_vector_3d(self.region,self.rv,xy)
+        return cage_ray_parameters(self.pivot,self.axes,origin,direction)
+
+    def invoke(self, c, e):
+        if self.operation == 'ROTATE':
+            result = bpy.ops.object.normal_align_rotate('INVOKE_DEFAULT', axis=self.axis)
+            return {'FINISHED'} if 'RUNNING_MODAL' in result or 'FINISHED' in result else {'CANCELLED'}
+        if self.operation == 'SCALE':
+            result = bpy.ops.object.normal_align_cage_scale('INVOKE_DEFAULT', handle_axis=self.axis)
+            return {'FINISHED'} if 'RUNNING_MODAL' in result or 'FINISHED' in result else {'CANCELLED'}
+        if self.axis not in {'X','Y','Z','XY','XZ','YZ'}:
+            return {'CANCELLED'}
+        if not c.scene.normal_align_object_combined:
+            # Native Move-only mode does not need a center override.
+            result = bpy.ops.transform.translate('INVOKE_DEFAULT', release_confirm=True,
+                orient_type='LOCAL', constraint_axis=tuple(a in self.axis for a in 'XYZ'))
+            return {'FINISHED'} if 'RUNNING_MODAL' in result or 'FINISHED' in result else {'CANCELLED'}
+        self.area,self.region,self.rv = c.area,c.region,c.region_data
+        if self.region is None or self.region.type != 'WINDOW':
+            return {'CANCELLED'}
+        self.pivot = object_gizmo_pivot(c)
+        frame = object_gizmo_rotation(c)
+        self.axes = [frame.col['XYZ'.index(a)].normalized() for a in self.axis]
+        selected = set(object_scale_targets(c) if object_face_scale_active(c) else c.selected_editable_objects)
+        if not selected:
+            return {'CANCELLED'}
+        self.originals = []
+        for ob in selected:
+            parent = ob.parent
+            while parent is not None and parent not in selected:
+                parent = parent.parent
+            if parent is not None:
+                continue
+            if any(ob.lock_location) or any(not co.mute and co.influence > 0 for co in ob.constraints):
+                self.report({'WARNING'},'Move requires unlocked location and no active constraints: '+ob.name)
+                return {'CANCELLED'}
+            world,basis = ob.matrix_world.copy(),ob.matrix_basis.copy()
+            if abs(world.to_3x3().determinant()) < 1e-12 or abs(basis.to_3x3().determinant()) < 1e-12:
+                self.report({'WARNING'},'Cannot move an object with a singular transform: '+ob.name)
+                return {'CANCELLED'}
+            self.originals.append((ob,world,basis))
+        if not self.originals:
+            return {'CANCELLED'}
+        self.excluded = set(selected)
+        for ob,_,_ in self.originals:
+            self.excluded.update(ob.children_recursive)
+        screen = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.pivot)
+        if screen is None:
+            return {'CANCELLED'}
+        self.unit = (view3d_utils.region_2d_to_location_3d(self.region,self.rv,screen+Vector((64,0)),self.pivot)-self.pivot).length
+        if self.unit < 1e-12:
+            return {'CANCELLED'}
+        self.columns = []
+        for axis in self.axes:
+            tip = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.pivot+axis*self.unit)
+            column = tip-screen if tip is not None else Vector((0,0))
+            if len(self.axes)==1 and column.length < 2:
+                column = Vector((0,64))
+            self.columns.append(column)
+        self.start = self.mouse(e)
+        self.ray_start = self.parameters(self.start)
+        self.fallback_origin = self.start.copy()
+        self.fallback_values = self.last_raw = (0.,)*len(self.axes)
+        self.precision = TransformPrecision(self.last_raw)
+        self.last = Vector((0,0,0))
+        self.changed = False
+        self.area.header_text_set('Normal Align | Move '+self.axis+' | Shift: precision | Ctrl: snap | Esc: cancel')
+        c.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def cleanup(self):
+        try:
+            self.area.header_text_set(None)
+            self.area.tag_redraw()
+        except (ReferenceError,RuntimeError):
+            pass
+
+    def cancel(self,c):
+        try:
+            if self.changed:
+                for ob,_,basis in self.originals:
+                    ob.matrix_basis = basis
+        finally:
+            self.cleanup()
+
+    def drag(self,c,e):
+        xy = self.mouse(e)
+        if self.ray_start is not None:
+            values = self.parameters(xy)
+            if values is not None:
+                raw = tuple(a-b for a,b in zip(values,self.ray_start))
+            else:
+                self.ray_start = None
+                self.fallback_origin = xy.copy()
+                self.fallback_values = self.last_raw
+                raw = self.last_raw
+        else:
+            projected = cage_screen_factors(xy-self.fallback_origin,self.columns)
+            raw = tuple(a+b*self.unit for a,b in zip(self.fallback_values,projected))
+        self.last_raw = raw
+        ts = c.scene.tool_settings
+        snap = bool(ts.use_snap) != bool(e.ctrl) and getattr(ts,'use_snap_translate',True)
+        modes = set(getattr(ts,'snap_elements',()))|set(getattr(ts,'snap_elements_base',()))
+        geometry_modes = configured_geometry_snap_modes(ts)
+        increment = snap and ('INCREMENT' in modes or not (geometry_modes or modes & {'FACE','FACE_PROJECT','FACE_NEAREST'}))
+        values = self.precision.update(raw,increment,e.shift,1.0,0.1)
+        if values is None:
+            return
+        # Geometry snaps constrain the contact delta to the same frozen axes.
+        if snap:
+            candidates = []
+            for mode in geometry_modes:
+                hit = (pick_object_vertex(c,e,self.excluded,self.region,self.rv,'FACE') if mode=='VERTEX'
+                       else pick(c,e,mode,exclude=self.excluded,region=self.region,rv=self.rv,edge_screen=True))
+                if hit is None: continue
+                screen = view3d_utils.location_3d_to_region_2d(self.region,self.rv,hit[1])
+                if screen is not None and (screen-xy).length <= 14.0*max(1.0,c.preferences.system.ui_scale):
+                    candidates.append(((screen-xy).length_squared,hit[1]))
+            if candidates:
+                point = min(candidates,key=lambda item:item[0])[1]
+                values = tuple((point-self.pivot).dot(a) for a in self.axes)
+            elif modes & {'FACE','FACE_PROJECT','FACE_NEAREST'}:
+                hit = pick(c,e,'FACE',exclude=self.excluded,region=self.region,rv=self.rv)
+                if hit is not None:
+                    values = tuple((hit[1]-self.pivot).dot(a) for a in self.axes)
+        delta = sum((a*v for a,v in zip(self.axes,values)),Vector((0,0,0)))
+        if (delta-self.last).length < 1e-9:
+            return
+        pending = [(ob,object_move_basis(world,basis,delta)) for ob,world,basis in self.originals]
+        self.changed = True
+        for ob,result in pending:
+            ob.matrix_basis = result
+        self.last = delta
+        self.area.header_text_set('Normal Align | Move '+self.axis+' | %.4g' % delta.length+' | Release: confirm | Esc: cancel')
+        self.area.tag_redraw()
+
+    def modal(self,c,e):
+        try:
+            if c.mode != 'OBJECT' or e.type == 'WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE'} and e.value=='PRESS'):
+                self.cancel(c); return {'CANCELLED'}
+            if e.type == 'MOUSEMOVE' or e.type in _TRANSFORM_MODIFIER_EVENTS:
+                self.drag(c,e)
+            elif (e.type=='LEFTMOUSE' and e.value in {'RELEASE','CLICK'}) or (e.type in {'RET','NUMPAD_ENTER'} and e.value=='PRESS'):
+                if e.type=='LEFTMOUSE': self.drag(c,e)
+                if not self.changed or self.last.length<1e-9:
+                    self.cancel(c); return {'CANCELLED'}
+                self.cleanup(); return {'FINISHED'}
+            return {'RUNNING_MODAL'}
+        except Exception as exc:
+            try: self.cancel(c)
+            except Exception: pass
+            self.report({'ERROR'},'Object Move: '+str(exc)); return {'CANCELLED'}
+
+
+def anchored_object_scale_basis(original, original_basis, pivot, world_scale):
+    """Return a representable object-local TRS matrix with an invariant anchor.
+
+    Exact for representable affine scales. For skewed axes, retain the original
+    local rotation and scale each local axis by its transformed world length.
+    Recalculate translation *after* choosing the representable linear part;
+    otherwise decomposition of a sheared world matrix can move the anchor.
+    """
+    parent_space = original @ original_basis.inverted()
+    parent_inverse = parent_space.inverted()
+    local_anchor = original.inverted() @ pivot
+    wanted = parent_inverse.to_3x3() @ world_scale @ original.to_3x3()
+    # Blender matrices use single precision. Prefer the original local axes
+    # when the requested transform only changes their lengths. This avoids
+    # decomposing a nearly axial matrix into a slightly different rotation.
+    old_linear = original_basis.to_3x3()
+    directions = [wanted.col[i].normalized() for i in range(3)]
+    tolerance = 2e-5
+    skewed = any(abs(directions[i].dot(directions[j])) > tolerance
+                 for i in range(3) for j in range(i+1,3))
+    collinear = all(directions[i].dot(old_linear.col[i].normalized()) > 0.0
+                    and directions[i].cross(old_linear.col[i].normalized()).length <= tolerance
+                    for i in range(3))
+    if collinear and not skewed:
+        linear = old_linear.copy()
+        for i in range(3):
+            v = old_linear.col[i]
+            linear.col[i] = v * (wanted.col[i].dot(v) / v.length_squared)
+    elif skewed:
+        # True oblique scaling cannot be encoded exactly as object TRS.
+        # Keep the existing local rotation and apply the requested stretch
+        # to each local axis; do not reject the drag or deform mesh data.
+        linear = old_linear.copy()
+        for i in range(3):
+            v = original.to_3x3().col[i]
+            stretch = (world_scale @ v).length / v.length
+            linear.col[i] = linear.col[i] * stretch
+    else:
+        linear = wanted
+    result = linear.to_4x4()
+    result.translation = (parent_inverse @ pivot) - linear @ local_anchor
+    return result, skewed
+
+
+def exact_face_scale_parts(original, original_basis, pivot, world_scale):
+    """Split the requested face-frame affine scale into object TRS and mesh residual.
+
+    The residual is identity for representable transforms. For oblique axes,
+    move the object origin by the requested affine map, then express the
+    remaining linear deformation in mesh space. No local-axis approximation
+    enters the final world geometry.
+    """
+    result, skewed = anchored_object_scale_basis(original, original_basis, pivot, world_scale)
+    if not skewed:
+        return result, None
+    parent = original @ original_basis.inverted()
+    result.translation = parent.inverted() @ (pivot + world_scale @ (original.translation - pivot))
+    representable = (parent @ result).to_3x3()
+    residual = representable.inverted() @ world_scale @ original.to_3x3()
+    return result, residual
+
+
+def transform_face_anchor(stored, residual):
+    """Transform the saved local contact point, normal and heading with the mesh."""
+    if stored is None:
+        return None
+    point = residual @ Vector(stored[:3])
+    normal = (residual.inverted().transposed() @ Vector(stored[3:6])).normalized()
+    tangent = (residual @ Vector(stored[6:9])).normalized()
+    return list(point) + list(normal) + list(tangent)
+
+
+class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
+    bl_idname = 'object.normal_align_cage_scale'
+    bl_label = 'Normal Align Object Scale'
+    bl_description = 'All cage grips scale from the opposite bounding feature; regular scale handles use the displayed pivot'
+    bl_options = {'UNDO', 'BLOCKING'}
+    cage_signs: FloatVectorProperty(size=3, default=(0,0,0), options={'HIDDEN','SKIP_SAVE'})
+    handle_axis: EnumProperty(items=[('CAGE','Cage',''),('X','X',''),('Y','Y',''),('Z','Z',''),('UNIFORM','Uniform','')], default='CAGE', options={'HIDDEN','SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls,c):
+        return c.mode == 'OBJECT' and c.active_object is not None and c.active_object.select_get() and c.active_object.type == 'MESH' and c.area is not None and c.area.type == 'VIEW_3D'
+
+    def invoke(self,c,e):
+        self.area,self.region,self.rv = c.area,c.region,c.region_data
+        if self.rv is None or self.region is None or self.region.type != 'WINDOW': return {'CANCELLED'}
+        self.pivot, self.basis = object_gizmo_frame(c)
+        gizmo_pivot = self.pivot.copy()
+        self.is_cage = self.handle_axis == 'CAGE'
+        self.ray_start = None
+        self.last_raw = None
+        self.screen_rebase = None
+        self.link = False
+        self.columns = []
+        if self.is_cage:
+            bounds = object_cage_bounds(c,self.basis,self.pivot)
+            if bounds is None: return {'CANCELLED'}
+            self.grip = cage_grip_position(bounds,self.basis,self.cage_signs)
+            self.pivot = object_cage_grip_pivot(bounds,self.basis,self.cage_signs)
+            self.offset = self.basis.transposed() @ (self.grip-self.pivot)
+            self.axis = cage_grip_axes(self.cage_signs,self.offset,bounds['half'])
+            if self.axis is None:
+                self.report({'WARNING'}, 'Cage grip has a degenerate bounding extent')
+                return {'CANCELLED'}
+            if self.axis == 'UNIFORM' and not c.scene.normal_align_object_lock_corners:
+                self.axis = 'XYZ'
+            self.link = self.axis == 'XY' and c.scene.normal_align_object_link_xy
+            self.corner_view_normal = (self.rv.view_rotation @ Vector((0,0,1))).normalized()
+            screen = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.grip)
+            if screen is None: return {'CANCELLED'}
+            if self.axis == 'UNIFORM': levers = [self.grip-self.pivot]
+            elif self.link: levers = [self.basis @ Vector((self.offset.x,self.offset.y,0))]
+            else: levers = [self.basis.col['XYZ'.index(a)]*self.offset['XYZ'.index(a)] for a in self.axis]
+            self.levers = levers
+            for lever in levers:
+                tip = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.grip+lever)
+                self.columns.append(tip-screen if tip is not None else Vector((0,0)))
+            self.ray_start = self.grip_parameters(e)
+        else:
+            self.axis = self.handle_axis
+            screen = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.pivot)
+            if screen is None: return {'CANCELLED'}
+            mouse = Vector((e.mouse_x-self.region.x,e.mouse_y-self.region.y))
+            radial = mouse-screen
+            if self.axis == 'UNIFORM':
+                direction = radial.normalized() if radial.length > 2 else Vector((1,0))
+            else:
+                unit = (view3d_utils.region_2d_to_location_3d(self.region,self.rv,screen+Vector((64,0)),self.pivot)-self.pivot).length
+                tip = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.pivot+self.basis.col['XYZ'.index(self.axis)]*unit)
+                projected = tip-screen if tip is not None else Vector((0,0))
+                direction = projected.normalized() if projected.length > 2 else Vector((0,1))
+            self.columns = [direction * max(abs(radial.dot(direction)),20.0)]
+        # A depth-aligned handle can have no visible projection. Keep the
+        # 3D solve when available and give the screen fallback a usable lever.
+        if len(self.columns) == 1 and self.columns[0].length < 2.0:
+            self.columns[0] = Vector((0.0, 64.0))
+        elif max(col.length for col in self.columns) < 2.0:
+            self.report({'WARNING'}, 'Cage grip is edge-on; orbit the view to expose its plane')
+            return {'CANCELLED'}
+        self.start = Vector((e.mouse_x,e.mouse_y))
+        self.precision = TransformPrecision((0.,)*len(self.columns))
+        selected = set(object_scale_targets(c))
+        roots = []
+        for ob in selected:
+            parent = ob.parent
+            while parent is not None and parent not in selected: parent = parent.parent
+            if parent is None: roots.append(ob)
+        if not roots: return {'CANCELLED'}
+        # Face anchoring requires the compensating translation as well as scale.
+        # Never silently override locked channels or constrained transforms.
+        for ob in selected:
+            if any(ob.lock_location) or any(ob.lock_scale) or any(not co.mute and co.influence > 0 for co in ob.constraints):
+                self.report({'WARNING'}, 'Anchored scale requires unlocked location/scale and no active constraints: '+ob.name)
+                return {'CANCELLED'}
+        self.originals = [(ob,ob.matrix_world.copy(),ob.matrix_basis.copy()) for ob in roots]
+        if any(not invertible_object_matrix(w) or not invertible_object_matrix(b) for _,w,b in self.originals):
+            self.report({'WARNING'}, 'Cannot scale an object with a singular transform')
+            return {'CANCELLED'}
+        self.single = c.active_object if len(selected)==1 else None
+        self.exact_face = object_face_scale_active(c)
+        self.mesh_states = {}
+        self.flip_before = [(ob, copy_opposite_pivot(ob)) for ob,_,_ in self.originals]
+        if self.single is not None and object_grabbed_face_frame(c) is not None and copy_opposite_pivot(self.single) is True:
+            self.single[_OBJECT_PIVOT_FLIPPED] = list(self.single.matrix_world.inverted() @ gizmo_pivot)
+        self.blocked = False
+        self.last = (1.,)*3
+        self.changed = False
+        self.area.header_text_set('Normal Align | Anchored Scale | Shift: precision | Ctrl: increment | Esc: cancel')
+        c.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def cleanup(self):
+        self.area.header_text_set(None)
+        self.area.tag_redraw()
+
+    def restore_scale_mesh(self, ob, state):
+        ob.data = state['original']
+        if state['anchor'] is not None:
+            ob[_OBJECT_FACE_ANCHOR] = state['anchor']
+        elif _OBJECT_FACE_ANCHOR in ob:
+            del ob[_OBJECT_FACE_ANCHOR]
+        restore_opposite_pivot(ob, state['flipped'])
+        state['active'] = False
+        _object_cage_projection_cache.clear()
+
+    def apply_scale_mesh(self, ob, residual):
+        state = self.mesh_states.get(ob.name)
+        if residual is None:
+            if state is not None and state['active']:
+                self.restore_scale_mesh(ob, state)
+            return
+        if state is None:
+            source = ob.data
+            anchor = ob.get(_OBJECT_FACE_ANCHOR)
+            coords = None
+            if np is not None:
+                coords = np.empty(len(source.vertices)*3, dtype=np.float32)
+                source.vertices.foreach_get('co', coords)
+                coords = coords.reshape((-1,3))
+            state = {'original': source, 'copy': source.copy(), 'residual': Matrix.Identity(3),
+                     'anchor': list(anchor) if anchor is not None else None, 'flipped': copy_opposite_pivot(ob),
+                     'coords': coords, 'active': False}
+            self.mesh_states[ob.name] = state
+        mesh = state['copy']
+        # Always solve from the drag-start geometry; incremental transforms
+        # update geometric data while the saved coordinates avoid accumulated drift.
+        mesh.transform((residual @ state['residual'].inverted()).to_4x4())
+        state['residual'] = residual.copy()
+        if state['coords'] is not None:
+            mat = np.array([tuple(row) for row in residual], dtype=np.float64)
+            coords = (state['coords'] @ mat.T).astype(np.float32).reshape(-1)
+            mesh.vertices.foreach_set('co', coords)
+        mesh.update()
+        if not state['active']:
+            ob.data = mesh
+            state['active'] = True
+        anchor = transform_face_anchor(state['anchor'], residual)
+        if anchor is not None:
+            ob[_OBJECT_FACE_ANCHOR] = anchor
+        if isinstance(state['flipped'], list):
+            ob[_OBJECT_PIVOT_FLIPPED] = list(residual @ Vector(state['flipped']))
+        _object_cage_projection_cache.clear()
+
+    def finish_scale_meshes(self, cancel=False):
+        for ob,_,_ in self.originals:
+            state = self.mesh_states.get(ob.name)
+            if state is None:
+                continue
+            if cancel and state['active']:
+                self.restore_scale_mesh(ob, state)
+            if not state['active'] and state['copy'].users == 0:
+                bpy.data.meshes.remove(state['copy'])
+        self.mesh_states.clear()
+
+    def cancel(self,c):
+        try:
+            self.finish_scale_meshes(cancel=True)
+            for ob,value in self.flip_before:
+                restore_opposite_pivot(ob, value)
+            for ob,_,basis in self.originals:
+                ob.matrix_basis = basis
+        finally:
+            self.cleanup()
+
+    def grip_parameters(self,e):
+        xy = Vector((e.mouse_x-self.region.x,e.mouse_y-self.region.y))
+        o = view3d_utils.region_2d_to_origin_3d(self.region,self.rv,xy)
+        d = view3d_utils.region_2d_to_vector_3d(self.region,self.rv,xy)
+        return cage_ray_parameters(self.grip,self.levers,o,d,self.corner_view_normal)
+
+    def drag(self,c,e):
+        mouse = Vector((e.mouse_x,e.mouse_y))
+        if self.ray_start is not None:
+            params = self.grip_parameters(e)
+            if params is not None:
+                raw = tuple(a-b for a,b in zip(params,self.ray_start))
+            else:
+                # Rebase once when the ray constraint becomes unstable.
+                self.screen_rebase = (mouse.copy(), self.last_raw or (0.,)*len(self.columns))
+                self.ray_start = None
+                raw = self.screen_rebase[1]
+        elif self.screen_rebase is not None:
+            start, base = self.screen_rebase
+            raw = tuple(a+b for a,b in zip(base,cage_screen_factors(mouse-start,self.columns)))
+        else:
+            raw = cage_screen_factors(mouse-self.start,self.columns)
+        self.last_raw = raw
+        ts = c.scene.tool_settings
+        values = self.precision.update(raw,bool(ts.use_snap) != bool(e.ctrl) if 'INCREMENT' in (set(getattr(ts,'snap_elements',()))|set(getattr(ts,'snap_elements_base',()))) else bool(e.ctrl),e.shift,.1,.01)
+        if values is None: return
+        values = tuple(max(.001,min(1000.,1.+v)) for v in values)
+        if self.link: values = (values[0],values[0])
+        if self.is_cage and self.single is not None and bool(ts.use_snap) != bool(e.ctrl) and getattr(ts,'use_snap_scale',False):
+            modes = configured_geometry_snap_modes(ts)
+            for mode in modes:
+                hit = (pick_object_vertex(c,e,self.single,self.region,self.rv,'FACE') if mode=='VERTEX' else pick(c,e,mode,exclude=self.single,region=self.region,rv=self.rv,fallback_on_miss=True))
+                if hit is None: continue
+                projected = view3d_utils.location_3d_to_region_2d(self.region,self.rv,hit[1])
+                mouse = Vector((e.mouse_x-self.region.x,e.mouse_y-self.region.y))
+                if projected is None or (projected-mouse).length > 14.0*max(1.0,c.preferences.system.ui_scale): continue
+                snapped = cage_vertex_factors(self.axis,self.offset,self.basis.transposed()@(hit[1]-self.pivot),self.link)
+                if snapped is not None:
+                    values = snapped; break
+        factors = tuple(values) + (1.,)*(3-len(values))
+        self.blocked = False
+        if all(abs(a-b)<1e-9 for a,b in zip(factors,self.last)): return
+        scale = Matrix.Diagonal(Vector(shape_scale_factors(self.axis,*factors)))
+        world_scale = self.basis @ scale @ self.basis.transposed()
+        approximate = False
+        mesh_deformed = False
+        pending = []
+        for ob,original,original_basis in self.originals:
+            residual = None
+            if self.exact_face:
+                result,residual = exact_face_scale_parts(original,original_basis,self.pivot,world_scale)
+                if residual is not None:
+                    state = self.mesh_states.get(ob.name)
+                    source = state['original'] if state is not None else ob.data
+                    if (source.shape_keys is not None or any(m.show_viewport for m in ob.modifiers)
+                            or ob.children or source.has_custom_normals):
+                        self.blocked = True
+                        self.block_reason = 'Exact oblique face scale needs a plain mesh without children, shape keys, custom normals or active modifiers; use Link XY, Local or Edit Mode'
+                        self.area.header_text_set('Normal Align | '+self.block_reason)
+                        return
+                    mesh_deformed = True
+            else:
+                result,skewed = anchored_object_scale_basis(original,original_basis,self.pivot,world_scale)
+                approximate |= skewed
+            pending.append((ob,result,residual))
+        for ob,result,residual in pending:
+            if self.exact_face:
+                self.apply_scale_mesh(ob,residual)
+            ob.matrix_basis = result
+        self.last = factors
+        self.changed = True
+        suffix = ' | Exact face axes (private mesh)' if mesh_deformed else (' | Oblique scale approximation (no shear)' if approximate else ' | Exact axes')
+        mode = 'XYZ Free Corner' if self.axis == 'XYZ' else self.axis
+        self.area.header_text_set('Normal Align | Anchored Scale '+mode+' | '+' / '.join('%.3f' % v for v in values) + suffix + ' | Release: confirm | Esc: cancel')
+        self.area.tag_redraw()
+
+    def modal(self,c,e):
+        try:
+            if c.mode != 'OBJECT' or e.type == 'WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE'} and e.value=='PRESS'):
+                self.cancel(c); return {'CANCELLED'}
+            if e.type == 'MOUSEMOVE' or e.type in _TRANSFORM_MODIFIER_EVENTS:
+                self.drag(c,e)
+            elif (e.type=='LEFTMOUSE' and e.value=='RELEASE') or (e.type in {'RET','NUMPAD_ENTER'} and e.value=='PRESS'):
+                if e.type=='LEFTMOUSE': self.drag(c,e)
+                if self.blocked or not self.changed or all(abs(v-1.)<1e-9 for v in self.last):
+                    if self.blocked:
+                        self.report({'WARNING'}, self.block_reason)
+                    self.cancel(c); return {'CANCELLED'}
+                self.finish_scale_meshes(); self.cleanup(); return {'FINISHED'}
+            return {'RUNNING_MODAL'}
+        except Exception as exc:
+            try: self.cancel(c)
+            except Exception: pass
+            self.report({'ERROR'},'Object Scale: '+str(exc)); return {'CANCELLED'}
+
+
 def gizmo_quad(a,b,c,d):
     return (a,b,c,a,c,d)
 
@@ -4047,21 +5454,47 @@ def gizmo_box(center, half):
     return [p for f in ((0,3,2,1),(4,5,6,7),(0,1,5,4),(1,2,6,5),(2,3,7,6),(3,0,4,7)) for p in gizmo_quad(*(v[i] for i in f))]
 
 
+def gizmo_line_shape(primitive, vertices):
+    shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+    if primitive == 'LINE_STRIP':
+        vertices = [p for a, b in zip(vertices, vertices[1:]) for p in (a, b)]
+    return batch_for_shader(shader, 'LINES', {'pos': vertices}), shader
+
+
+def draw_gizmo_line_shape(gizmo, matrix=None):
+    batch, shader = gizmo.line_shape
+    color = (*gizmo.color_highlight, gizmo.alpha_highlight) if gizmo.is_highlight else (*gizmo.color, gizmo.alpha)
+    old_blend = gpu.state.blend_get()
+    try:
+        gpu.state.blend_set('ALPHA' if color[3] < 1.0 else 'NONE')
+        shader.bind()
+        shader.uniform_float('viewportSize', gpu.state.viewport_get()[2:])
+        shader.uniform_float('lineWidth', gizmo.line_width)
+        shader.uniform_float('color', color)
+        with gpu.matrix.push_pop():
+            gpu.matrix.multiply_matrix(gizmo.matrix_world if matrix is None else matrix)
+            batch.draw(shader)
+    finally:
+        gpu.state.blend_set(old_blend)
+
+
 class VIEW3D_GT_normal_align_handle(bpy.types.Gizmo):
     bl_idname = 'VIEW3D_GT_normal_align_handle'
     bl_label = 'Normal Align Transform Handle'
     bl_target_properties = ()
-    __slots__ = ('shape','part','hit_shape','cage_matrix')
+    __slots__ = ('shape','part','hit_shape','cage_matrix','line_shape')
 
     def build_shape(self, primitive, vertices):
         return self.new_custom_shape(primitive, vertices)
 
-    def configure(self,kind):
+    def configure(self,kind,thickness=2.0):
         self.hit_shape = None
+        self.line_shape = None
         if kind == 'CAGE_OUTLINE':
             corners = [(x,y,z) for x in (-1,1) for y in (-1,1) for z in (-1,1)]
             edges = [p for i,a in enumerate(corners) for b in corners[i+1:] if sum(x!=y for x,y in zip(a,b))==1 for p in (a,b)]
             self.shape = self.build_shape('LINES',edges)
+            self.line_shape = gizmo_line_shape('LINES', edges)
             self.cage_matrix = Matrix.Identity(4)
         elif kind == 'CAGE_SCALE':
             h = .033
@@ -4097,10 +5530,12 @@ class VIEW3D_GT_normal_align_handle(bpy.types.Gizmo):
             self.shape = self.build_shape('TRIS',gizmo_quad((.30,.30,0),(.46,.30,0),(.46,.46,0),(.30,.46,0)))
         elif kind == 'SCALE':
             self.shape = self.build_shape('TRIS',gizmo_box((0,0,.68),.065))
+            self.hit_shape = self.build_shape('TRIS',gizmo_box((0,0,.68),.09))
         elif kind in {'ROTATE','VIEW'}:
             r = 1.25 if kind == 'ROTATE' else 1.43
             pts = [(r*math.cos(i*math.tau/80),r*math.sin(i*math.tau/80),0) for i in range(81)]
             self.shape = self.build_shape('LINE_STRIP',pts)
+            self.line_shape = gizmo_line_shape('LINE_STRIP', pts)
             # Slightly wider pick band without thickening the visible ring.
             band = []
             for i in range(80):
@@ -4127,21 +5562,22 @@ class VIEW3D_GT_normal_align_handle(bpy.types.Gizmo):
                 a,b = i*math.tau/12,(i+1)*math.tau/12
                 p,q = (.065*math.cos(a),.065*math.sin(a),cone_base),(.065*math.cos(b),.065*math.sin(b),cone_base)
                 pts.extend((p,q,(0,0,cone_tip)))
+            w = .012 * thickness / 2.0
             for lo,hi in shaft_segments:
-                pts.extend(gizmo_quad((-.012,0,lo),(.012,0,lo),(.012,0,hi),(-.012,0,hi)))
-                pts.extend(gizmo_quad((0,-.012,lo),(0,.012,lo),(0,.012,hi),(0,-.012,hi)))
+                pts.extend(gizmo_quad((-w,0,lo),(w,0,lo),(w,0,hi),(-w,0,hi)))
+                pts.extend(gizmo_quad((0,-w,lo),(0,w,lo),(0,w,hi),(0,-w,hi)))
             self.shape = self.build_shape('TRIS',pts)
 
     def draw(self,context):
-        if not normal_align_tool_active(context, 'OBJECT'):
+        if not normal_align_tool_active(context, 'OBJECT') or not context.scene.normal_align_object_show_gizmo:
             return
-        if self.part == 'CAGE_OUTLINE':
-            self.draw_custom_shape(self.shape, matrix=self.cage_matrix)
+        if self.line_shape is not None:
+            draw_gizmo_line_shape(self, self.cage_matrix if self.part == 'CAGE_OUTLINE' else None)
         else:
             self.draw_custom_shape(self.shape)
 
     def draw_select(self,context,select_id):
-        if not normal_align_tool_active(context, 'OBJECT'):
+        if not normal_align_tool_active(context, 'OBJECT') or not context.scene.normal_align_object_show_gizmo:
             return
         if self.part != 'CAGE_OUTLINE':
             self.draw_custom_shape(self.hit_shape if self.hit_shape is not None else self.shape,select_id=select_id)
@@ -4171,7 +5607,7 @@ class VIEW3D_GT_normal_align_edit_handle(bpy.types.Gizmo):
     bl_idname = 'VIEW3D_GT_normal_align_edit_handle'
     bl_label = 'Normal Align Edit Transform Handle'
     bl_target_properties = ()
-    __slots__ = ('shape','part','hit_shape','cage_matrix','pick_geometry','pick_type',
+    __slots__ = ('shape','part','hit_shape','cage_matrix','line_shape','pick_geometry','pick_type',
                  'pick_kind','pick_key','pick_projected','pick_bounds','pick_center','pick_radius',
                  'pick_box','pick_coarse_key','pick_coarse_bounds')
 
@@ -4183,7 +5619,10 @@ class VIEW3D_GT_normal_align_edit_handle(bpy.types.Gizmo):
             self.pick_type = primitive
         return self.new_custom_shape(primitive, vertices)
 
-    def configure(self, kind):
+    def configure(self, kind, thickness=2.0):
+        self.line_shape = None
+        self.pick_box = None
+        self.pick_coarse_key = None
         self.pick_kind = kind
         self.pick_geometry = None
         self.pick_type = None
@@ -4193,14 +5632,15 @@ class VIEW3D_GT_normal_align_edit_handle(bpy.types.Gizmo):
         if kind == 'CENTER':
             pts = [(math.cos(i*math.tau/64),math.sin(i*math.tau/64),0) for i in range(65)]
             self.shape = self.build_shape('LINE_STRIP',pts)
+            self.line_shape = gizmo_line_shape('LINE_STRIP', pts)
         else:
-            VIEW3D_GT_normal_align_handle.configure(self,kind)
+            VIEW3D_GT_normal_align_handle.configure(self,kind,thickness)
 
     def draw(self, context):
         if not normal_align_tool_active(context, 'EDIT_MESH'):
             return
-        if self.part == 'CAGE_OUTLINE':
-            self.draw_custom_shape(self.shape,matrix=self.cage_matrix)
+        if self.line_shape is not None:
+            draw_gizmo_line_shape(self, self.cage_matrix if self.part == 'CAGE_OUTLINE' else None)
         else:
             self.draw_custom_shape(self.shape)
 
@@ -4219,7 +5659,7 @@ class VIEW3D_GT_normal_align_edit_handle(bpy.types.Gizmo):
         key = (region.width,region.height,tuple(x for row in rv.perspective_matrix for x in row),tuple(x for row in mat for x in row))
         # Conservative projected bounding box: reject distant cursors before
         # projecting the actual rings, arrow triangles or scale grips.
-        tol = 4.0*max(1.0,context.preferences.system.ui_scale)
+        tol = max(4.0*max(1.0,context.preferences.system.ui_scale), self.line_width * .5 + 2.0)
         if getattr(self,'pick_coarse_key',None) != key:
             self.pick_coarse_key = key
             box = getattr(self,'pick_box',None)
@@ -4261,7 +5701,7 @@ class VIEW3D_GT_normal_align_edit_handle(bpy.types.Gizmo):
         if points is None:
             return -1
         x,y = location
-        tol = 4.0*max(1.0,context.preferences.system.ui_scale)
+        tol = max(4.0*max(1.0,context.preferences.system.ui_scale), self.line_width * .5 + 2.0)
         x0,y0,x1,y1 = self.pick_bounds
         if not (x0-tol <= x <= x1+tol and y0-tol <= y <= y1+tol):
             return -1
@@ -4296,7 +5736,7 @@ class _NormalAlignGizmoMixin:
                 return True
             obj = context.active_object
             return obj is not None and obj.type == 'MESH' and any(ob.data.total_vert_sel > 0 for ob in context.objects_in_mode_unique_data if ob.type == 'MESH')
-        return context.mode == 'OBJECT' and context.active_object is not None and context.active_object.type == 'MESH' and context.active_object.select_get()
+        return context.scene.normal_align_object_show_gizmo and context.mode == 'OBJECT' and context.active_object is not None and context.active_object.type == 'MESH' and context.active_object.select_get()
 
     def setup(self,context):
         colors = ((.9,.12,.15),(.35,.8,.15),(.15,.45,1.0))
@@ -4305,47 +5745,55 @@ class _NormalAlignGizmoMixin:
         self._display_cache = DisplayCache()
         self._live_edit_meshes = {}
         self._edit_shape_cache = {}
+        self._gizmo_thickness = gizmo_thickness(context)
         self._cage_created = False
         self._component_binding = None
         def handle(kind,part,color,alpha=0.85):
             g = self.gizmos.new('VIEW3D_GT_normal_align_edit_handle' if self.edit_mode else 'VIEW3D_GT_normal_align_handle')
-            shape_kind = kind if self.edit_mode or kind != 'MOVE' else 'MOVE_FULL'
+            shape_kind = 'MOVE_FULL' if kind == 'MOVE_SIMPLE' else kind
             shared = self._edit_shape_cache.get(shape_kind) if self.edit_mode else None
             if shared is None:
-                g.configure(shape_kind)
+                g.configure(shape_kind, self._gizmo_thickness)
                 if self.edit_mode and kind != 'CAGE_OUTLINE':
-                    self._edit_shape_cache[shape_kind] = (g.shape, g.hit_shape, g.pick_geometry, g.pick_type)
+                    self._edit_shape_cache[shape_kind] = (g.shape, g.hit_shape, g.pick_geometry, g.pick_type, g.line_shape)
             else:
-                g.shape, g.hit_shape, g.pick_geometry, g.pick_type = shared
+                g.shape, g.hit_shape, g.pick_geometry, g.pick_type, g.line_shape = shared
                 g.pick_kind, g.pick_key, g.pick_projected = shape_kind, None, None
             g.part = part
             g.color = color
             g.color_highlight = tuple(min(1.0,c+.22) for c in color)
             g.alpha,g.alpha_highlight = alpha,1.0
             g.scale_basis = 1.0
-            g.line_width = 2.0
+            g.line_width = self._gizmo_thickness
             g.use_draw_modal = True
             # Only consume matching gizmo events; let Blender keymaps run on hover.
             g.use_event_handle_all = False
             g.use_operator_tool_properties = False
+            if not self.edit_mode:
+                g.hide = True
             self.handles.append((kind,part,g))
             return g
         if self.edit_mode:
             for i,a in enumerate('XYZ'):
                 g=handle('ROTATE',a,colors[i]); op=g.target_set_operator('mesh.normal_align_shape_transform'); op.operation='ROTATE'; op.axis=a
             g=handle('VIEW','VIEW',(.8,.8,.8),.75); op=g.target_set_operator('mesh.normal_align_shape_transform'); op.operation='ROTATE'; op.axis='VIEW'
+        else:
+            for i,a in enumerate('XYZ'):
+                g=handle('ROTATE',a,colors[i]); op=g.target_set_operator('object.normal_align_rotate'); op.axis=a
+            g=handle('VIEW','VIEW',(.8,.8,.8),.75); op=g.target_set_operator('object.normal_align_rotate'); op.axis='VIEW'
         for plane,color in (('XY',colors[2]),('YZ',colors[0]),('XZ',colors[1])):
             g=handle('PLANE',plane,color,.48)
             if self.edit_mode:
                 op=g.target_set_operator('mesh.normal_align_plane_move'); op.plane=plane
             else:
-                op=g.target_set_operator('transform.translate'); op.orient_type='LOCAL'; op.constraint_axis=tuple(a in plane for a in 'XYZ'); op.release_confirm=True
+                op=g.target_set_operator('object.normal_align_handle_transform'); op.operation='MOVE'; op.axis=plane
         for i,a in enumerate('XYZ'):
             g=handle('MOVE',a,colors[i])
             if self.edit_mode:
                 op=g.target_set_operator('mesh.normal_align_axis_move'); op.axis=a
             else:
-                op=g.target_set_operator('transform.translate'); op.orient_type='LOCAL'; op.constraint_axis=tuple(j==i for j in range(3)); op.release_confirm=True
+                op=g.target_set_operator('object.normal_align_handle_transform'); op.operation='MOVE'; op.axis=a
+                simple=handle('MOVE_SIMPLE',a,colors[i]); op=simple.target_set_operator('transform.translate'); op.orient_type='LOCAL'; op.constraint_axis=tuple(j==i for j in range(3)); op.release_confirm=True
         if self.edit_mode:
             for i,a in enumerate('XYZ'):
                 g=handle('SCALE',a,colors[i]); op=g.target_set_operator('mesh.normal_align_shape_transform'); op.operation='SCALE'; op.axis=a
@@ -4354,6 +5802,11 @@ class _NormalAlignGizmoMixin:
             self._create_handle = handle
             if context.scene.normal_align_edit_scale_cage:
                 self.ensure_cage_handles()
+        else:
+            for i,a in enumerate('XYZ'):
+                g=handle('SCALE',a,colors[i]); op=g.target_set_operator('object.normal_align_cage_scale'); op.handle_axis=a
+            g=handle('UNIFORM','UNIFORM',(.95,.95,.95)); op=g.target_set_operator('object.normal_align_cage_scale'); op.handle_axis='UNIFORM'
+            self._create_handle = handle
         if self.edit_mode:
             g=self.gizmos.new('VIEW3D_GT_normal_align_edit_handle')
             g.configure('CENTER'); g.part='CENTER'
@@ -4361,7 +5814,7 @@ class _NormalAlignGizmoMixin:
             g=self.gizmos.new('GIZMO_GT_move_3d')
             g.draw_style='RING_2D'; g.draw_options={'ALIGN_VIEW','FILL_SELECT'}
         g.color=(.95,.95,.95); g.color_highlight=(1,1,1)
-        g.alpha=.9; g.alpha_highlight=1; g.scale_basis=.22; g.line_width=2
+        g.alpha=.9; g.alpha_highlight=1; g.scale_basis=.22; g.line_width=self._gizmo_thickness
         g.use_draw_modal=True; g.use_event_handle_all=False; g.use_operator_tool_properties=False
         if self.edit_mode:
             op=g.target_set_operator('mesh.normal_align_pick'); op.pivot_drag=True; op.face_drag=False
@@ -4369,7 +5822,24 @@ class _NormalAlignGizmoMixin:
             op=g.target_set_operator('object.normal_align_pick'); op.pivot_drag=True
         self.center=g
         if not self.edit_mode:
+            self.center.hide = True
             self.refresh(context)
+
+    def update_gizmo_thickness(self, context):
+        width = gizmo_thickness(context)
+        if abs(width - self._gizmo_thickness) < 1e-6:
+            return
+        self.center.line_width = width
+        # All line batches are reused. Only arrow shafts are solid geometry
+        # and need to be rebuilt; do this once per preference change.
+        for kind, _, g in self.handles:
+            g.line_width = width
+            if kind in {'MOVE', 'MOVE_SIMPLE'}:
+                shape_kind = 'MOVE_FULL' if kind == 'MOVE_SIMPLE' else kind
+                g.configure(shape_kind, width)
+                if self.edit_mode:
+                    self._edit_shape_cache[shape_kind] = (g.shape, g.hit_shape, g.pick_geometry, g.pick_type, g.line_shape)
+        self._gizmo_thickness = width
 
     def ensure_cage_handles(self):
         if self._cage_created:
@@ -4379,8 +5849,11 @@ class _NormalAlignGizmoMixin:
         g.hide_select=True; g.hide=True
         for signs in cage_grip_specs():
             g=handle('CAGE_SCALE',signs,(.94,.94,.94))
-            op=g.target_set_operator('mesh.normal_align_shape_transform')
-            op.operation='SCALE'; op.cage_grab=True; op.cage_signs=signs
+            if self.edit_mode:
+                op=g.target_set_operator('mesh.normal_align_shape_transform')
+                op.operation='SCALE'; op.cage_grab=True; op.cage_signs=signs
+            else:
+                op=g.target_set_operator('object.normal_align_cage_scale'); op.handle_axis='CAGE'; op.cage_signs=signs
             g.hide=True
         self._cage_created = True
 
@@ -4460,12 +5933,14 @@ class _NormalAlignGizmoMixin:
 
     def _profiled_draw_prepare(self,context):
         mode = 'EDIT_MESH' if self.edit_mode else 'OBJECT'
-        if not normal_align_tool_active(context, mode) or context.active_object is None:
-            # Also guard refresh on a gizmo map surviving a tool switch.
+        if (not normal_align_tool_active(context, mode) or context.active_object is None
+                or (not self.edit_mode and not context.scene.normal_align_object_show_gizmo)):
+            # Also guard refresh on a gizmo map surviving a tool switch or visibility toggle.
             set_gizmo_hidden(self.center, True)
             for _, _, g in self.handles:
                 set_gizmo_hidden(g, True)
             return
+        self.update_gizmo_thickness(context)
         obj = context.active_object
         sliding = self.edit_mode and context.scene.normal_align_slide_mode != 'OFF'
         if self.edit_mode:
@@ -4485,6 +5960,9 @@ class _NormalAlignGizmoMixin:
                 set_gizmo_hidden(self.center,True)
                 for _,_,g in self.handles: set_gizmo_hidden(g,True)
                 return
+        combined = not self.edit_mode and context.scene.normal_align_object_combined
+        if combined and context.scene.normal_align_object_cage:
+            self.ensure_cage_handles()
         mat = obj.matrix_world
         bounds = None
         cache_key = None
@@ -4513,17 +5991,22 @@ class _NormalAlignGizmoMixin:
             elif self.edit_mode:
                 origin = profile_idle_call("connected pivot", lambda c: connected_transform_pivot(c, selection_cache=self.selection_cache), context)
             else:
-                origin = mat.translation
+                origin, rotation = object_gizmo_frame(context)
             if origin is None:
                 return
-            rotation = (profile_idle_call("orientation", edit_gizmo_rotation, context, self.selection_cache)
-                        if self.edit_mode else mat.to_quaternion().normalized().to_matrix())
+            if self.edit_mode:
+                rotation = profile_idle_call("orientation", edit_gizmo_rotation, context, self.selection_cache)
             if self.edit_mode and context.scene.normal_align_edit_scale_cage and not sliding:
                 try:
                     bounds = profile_idle_call("cage bounds", lambda c: scale_cage_bounds(c, rotation, pivot=origin, selection_cache=self.selection_cache), context)
                 except (ValueError, RuntimeError, ReferenceError):
                     # Do not cache a transient failure during mesh replacement.
                     cache_key = None
+            if combined and context.scene.normal_align_object_cage:
+                try:
+                    bounds = object_cage_bounds(context,rotation,origin)
+                except (ValueError,RuntimeError,ReferenceError):
+                    bounds = None
             if cache_key is not None:
                 self._display_cache.store(cache_key, (origin, rotation, bounds))
         size = gizmo_size_factor(context)
@@ -4539,6 +6022,10 @@ class _NormalAlignGizmoMixin:
         show_transform = not self.edit_mode or sliding or context.scene.normal_align_edit_show_gizmo
         set_gizmo_hidden(self.center,not show_transform)
         for kind,part,g in self.handles:
+            if not self.edit_mode:
+                if (combined and kind == 'MOVE_SIMPLE') or (not combined and kind not in {'MOVE_SIMPLE','PLANE'}):
+                    set_gizmo_hidden(g,True)
+                    continue
             if sliding and kind not in {'MOVE','PLANE'}:
                 set_gizmo_hidden(g,True)
                 continue
@@ -4555,7 +6042,8 @@ class _NormalAlignGizmoMixin:
                     set_gizmo_basis(g,Matrix.Translation(cage_center))
                     continue
                 pos = cage_grip_position(bounds,rotation,part)
-                offset = rotation.transposed() @ (pos-origin)
+                grip_pivot = origin if self.edit_mode else object_cage_grip_pivot(bounds,rotation,part)
+                offset = rotation.transposed() @ (pos-grip_pivot)
                 set_gizmo_hidden(g,cage_grip_axes(part,offset,half) is None)
                 rv = context.region_data
                 basis = rv.view_rotation.to_matrix().to_4x4() if rv is not None else Matrix.Identity(4)
@@ -4630,23 +6118,17 @@ def draw_edit_alignment_settings(layout, scene):
         layout.label(text='Connected islands — deferred GPU transform' if linked_grab_scope(scene) else 'Components — fast component engine')
         layout.prop(scene, 'normal_align_edit_gizmo_orientation', text='Gizmo Orientation')
         if not scene.normal_align_transform_only:
-            layout.prop(scene,'normal_align_edit_alignment',text='Alignment')
             layout.prop(scene,'normal_align_v178_mode',text='Target')
             layout.prop(scene,'normal_align_edit_vertex_grab',text='Vertex Grab')
             layout.prop(scene,'normal_align_edit_grab',text='Grab Point')
             layout.prop(scene.tool_settings,'use_snap_self',text='Snap to Same Mesh')
-            mode=scene.normal_align_edit_alignment
-            if mode=='SURFACE': layout.prop(scene,'normal_align_v178_heading',text='Align Heading')
-            if mode=='AXIS': layout.prop(scene,'normal_align_v178_axis',text='Source Axis')
-            if mode in {'WORLD','UPRIGHT'}: layout.prop(scene,'normal_align_v180_up_axis',text='Up Axis')
-            if mode=='WORLD': layout.prop(scene,'normal_align_v181_world_axis',text='World Heading')
-            layout.prop(scene,'normal_align_edit_flip',text='Oppose Normals')
-            for name in ('twist','offset','pitch','yaw','axis_flip'):
-                layout.prop(scene,'normal_align_edit_'+name)
+            draw_scene_alignment(layout, scene, edit=True)
             layout.label(text='Center / direct grab: surface align. Step overrides alignment.')
             layout.label(text='Discrete snap miss: use the Target dropdown.')
         layout.prop(scene, 'normal_align_edit_show_gizmo', text='Transform Gizmo')
         layout.prop(scene, 'normal_align_edit_scale_cage', text='Scale Cage')
+        if scene.normal_align_edit_scale_cage:
+            layout.prop(scene,'normal_align_cage_link_xy',text='Proportional XY')
         layout.prop(scene, 'normal_align_edit_direct_grab' if linked_grab_scope(scene) else 'normal_align_component_direct_drag', text='Direct Grab')
         layout.prop(scene, 'normal_align_edit_fast_preview', text='GPU Preview')
         layout.prop(scene, 'normal_align_edit_preview_style', text='Preview Style')
@@ -4675,7 +6157,6 @@ def draw_edit_alignment_settings(layout, scene):
         layout.label(text='Rigid islands; soft selection is for Components.' if linked_grab_scope(scene) else 'Selected components. Wheel adjusts soft radius.')
         return
     layout.prop(scene, 'normal_align_edit_gizmo_orientation', text='Gizmo Orientation')
-    layout.prop(scene, 'normal_align_edit_alignment', text='Alignment')
     layout.prop(scene, 'normal_align_v178_mode', text='Target')
     layout.prop(scene, 'normal_align_edit_grab', text='Grab Point')
     layout.prop(scene, 'normal_align_edit_vertex_grab', text='Vertex Grab')
@@ -4684,6 +6165,8 @@ def draw_edit_alignment_settings(layout, scene):
         layout.prop(scene, 'normal_align_edit_direct_grab', text='Direct Grab')
     layout.prop(scene, 'normal_align_edit_show_gizmo', text='Transform Gizmo')
     layout.prop(scene, 'normal_align_edit_scale_cage', text='Scale Cage')
+    if scene.normal_align_edit_scale_cage:
+        layout.prop(scene,'normal_align_cage_link_xy',text='Proportional XY')
     layout.prop(scene, 'normal_align_edit_local_search', text='Cursor-Local Search')
     layout.prop(scene, 'normal_align_normal_preview', text='GPU Preview in Normal Mode')
     if scene.normal_align_normal_preview:
@@ -4698,26 +6181,42 @@ def draw_edit_alignment_settings(layout, scene):
     if scene.normal_align_edit_scale_cage:
         layout.label(text='Cage: magnet + Vertex snap; Ctrl toggles')
     layout.operator('mesh.normal_align_duplicate_connected', icon='DUPLICATE')
-    mode = scene.normal_align_edit_alignment
-    if mode in {'UPRIGHT', 'WORLD'}:
-        layout.prop(scene, 'normal_align_v180_up_axis', text='Up Axis')
-    if mode == 'WORLD':
-        layout.prop(scene, 'normal_align_v181_world_axis', text='World Heading Axis')
-    if mode == 'AXIS':
-        layout.prop(scene, 'normal_align_v178_axis', text='Source Normal Axis')
-    if mode == 'SURFACE':
-        layout.prop(scene, 'normal_align_v178_heading')
-    if mode not in {'UPRIGHT', 'WORLD'}:
-        layout.prop(scene, 'normal_align_edit_flip', text='Oppose Grabbed Normal')
-        layout.prop(scene, 'normal_align_v178_flip', text='Oppose Pivot Normals')
     layout.separator()
-    layout.prop(scene, 'normal_align_edit_twist', text='Twist')
-    layout.prop(scene, 'normal_align_edit_offset', text='Surface Offset')
-    layout.prop(scene, 'normal_align_edit_pitch', text='Up / Down')
-    layout.prop(scene, 'normal_align_edit_yaw', text='Left / Right')
-    layout.prop(scene, 'normal_align_edit_axis_flip', text='Flip Axis 180°')
+    draw_scene_alignment(layout, scene, edit=True)
     layout.label(text='Drag a vertex, edge, face or center ring.')
     layout.label(text='Release, then F9 to adjust the last alignment.')
+
+
+def draw_object_alignment_settings(layout, scene):
+    layout.use_property_split = True
+    layout.use_property_decorate = False
+    layout.prop(scene, 'normal_align_v178_grab', text='Source Grab')
+    layout.prop(scene, 'normal_align_object_direct_grab', text='Direct Grab')
+    if scene.normal_align_v178_grab == 'FACE':
+        layout.prop(scene, 'normal_align_object_auto_vertex_grab', text='Auto Vertex Grab')
+    layout.prop(scene, 'normal_align_v178_mode', text='Target')
+    draw_scene_alignment(layout, scene)
+    if scene.normal_align_v178_grab == 'FACE':
+        layout.label(text='Vertex near cursor; otherwise face center.' if scene.normal_align_object_auto_vertex_grab else 'Face center contact; origin unchanged.')
+    layout.label(text='Release, then F9 to adjust the last alignment.')
+
+
+class VIEW3D_PT_normal_align_object_settings(bpy.types.Panel):
+    bl_label = 'Normal Align Settings'
+    bl_idname = 'VIEW3D_PT_normal_align_object_settings'
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'HEADER'
+    bl_ui_units_x = 18
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def draw(self, context):
+        draw_object_alignment_settings(self.layout, context.scene)
+        draw_flip_pivot(self.layout, context)
+        self.layout.separator()
+        draw_gizmo_size(self.layout, context)
 
 
 class VIEW3D_PT_normal_align_edit_settings(bpy.types.Panel):
@@ -4748,24 +6247,19 @@ class VIEW3D_PT_normal_align(bpy.types.Panel):
         native_row = l.row()
         native_row.operator_context = 'INVOKE_DEFAULT'
         native_row.operator('object.normal_align_native', text='Normal Align - Native Move', icon='ORIENTATION_LOCAL')
+        l.prop(c.scene, 'normal_align_object_show_gizmo', text='Transform Gizmo')
+        l.prop(c.scene, 'normal_align_object_combined', text='Combined Gizmo')
+        if c.scene.normal_align_object_combined:
+            l.prop(c.scene, 'normal_align_object_transform_only', text='Transform Only')
+            l.prop(c.scene, 'normal_align_object_orientation', text='Orientation')
+            draw_flip_pivot(l, c)
+            l.prop(c.scene, 'normal_align_object_cage', text='Scale Cage')
+            if c.scene.normal_align_object_cage:
+                l.prop(c.scene, 'normal_align_object_link_xy', text='Proportional XY')
+                l.prop(c.scene, 'normal_align_object_lock_corners', text='Lock Corners')
         l.label(text='Native Move preset has no default shortcut.')
         l.separator()
-        l.label(text='Advanced custom alignment')
-        l.prop(c.scene,'normal_align_v178_grab'); l.prop(c.scene,'normal_align_v178_mode',text='Target')
-        l.prop(c.scene,'normal_align_v112_alignment')
-        if c.scene.normal_align_v112_alignment in {'UPRIGHT', 'WORLD'}: l.prop(c.scene,'normal_align_v180_up_axis')
-        if c.scene.normal_align_v112_alignment == 'WORLD': l.prop(c.scene,'normal_align_v181_world_axis')
-        if c.scene.normal_align_v112_alignment == 'AXIS': l.prop(c.scene,'normal_align_v178_axis')
-        if c.scene.normal_align_v112_alignment == 'SURFACE': l.prop(c.scene,'normal_align_v178_heading')
-        if c.scene.normal_align_v112_alignment not in {'UPRIGHT', 'WORLD'}: l.prop(c.scene,'normal_align_v178_flip')
-        l.prop(c.scene,'normal_align_v178_twist')
-        l.prop(c.scene,'normal_align_v178_offset')
-        l.prop(c.scene,'normal_align_v178_pitch')
-        l.prop(c.scene,'normal_align_v178_yaw')
-        l.prop(c.scene,'normal_align_v178_axis_flip')
-        if c.scene.normal_align_v112_alignment == 'PIVOT':
-            l.label(text='Grab the outward-facing mounting face.')
-            l.label(text='Origin snaps; saved rotation offsets are retained.')
+        draw_object_alignment_settings(l, c.scene)
         l.label(text='Settings remembered in this scene.')
         l.label(text='R: reset rotations.')
         l.label(text='Arrows: rotate 90 degrees; X: flip 180.')
@@ -4817,11 +6311,35 @@ class NORMALALIGN_Preferences(bpy.types.AddonPreferences):
 
     gizmo_size: IntProperty(
         name='Gizmo Size',
-        description='Resize all Normal Align transform handles in Object and Edit Mode, relative to their default size',
+        description='Resize Normal Align Edit Mode transform handles, relative to their default size',
         default=100,
         min=25,
         max=250,
         subtype='PERCENTAGE',
+        update=redraw_gizmo_viewports,
+    )
+
+    object_gizmo_size: IntProperty(
+        name='Object Mode Gizmo Size',
+        description='Resize Normal Align Object Mode transform handles independently of Edit Mode',
+        default=65,
+        min=25,
+        max=250,
+        subtype='PERCENTAGE',
+        update=redraw_gizmo_viewports,
+    )
+
+    gizmo_thickness: FloatProperty(
+        name='Edit Mode Gizmo Thickness',
+        description='Line thickness of Normal Align Edit Mode rings, cage and move shafts',
+        default=2.0, min=1.0, max=6.0, precision=1,
+        update=redraw_gizmo_viewports,
+    )
+
+    object_gizmo_thickness: FloatProperty(
+        name='Object Mode Gizmo Thickness',
+        description='Line thickness of Normal Align Object Mode rings, cage and move shafts',
+        default=2.0, min=1.0, max=6.0, precision=1,
         update=redraw_gizmo_viewports,
     )
 
@@ -4837,7 +6355,10 @@ class NORMALALIGN_Preferences(bpy.types.AddonPreferences):
     def draw(self, context):
         self.layout.label(text='Normal Align v' + ADDON_VERSION)
         self.layout.prop(self, 'show_sidebar_panel')
-        self.layout.prop(self, 'gizmo_size', slider=True)
+        self.layout.prop(self, 'object_gizmo_size', slider=True)
+        self.layout.prop(self, 'object_gizmo_thickness', slider=True)
+        self.layout.prop(self, 'gizmo_size', text='Edit Mode Gizmo Size', slider=True)
+        self.layout.prop(self, 'gizmo_thickness', slider=True)
         self.layout.prop(self, 'profile_idle')
         self.layout.prop(self, 'repeat_snap_cache')
 
@@ -4853,6 +6374,7 @@ class VIEW3D_WST_normal_align(bpy.types.WorkSpaceTool):
     bl_operator = 'object.normal_align_pick'
     bl_keymap = (
         ('object.normal_align_pick', {'type': 'LEFTMOUSE', 'value': 'CLICK_DRAG'}, None),
+        ('object.normal_align_face_anchor', {'type': 'LEFTMOUSE', 'value': 'CLICK'}, None),
         ('view3d.select', {'type': 'LEFTMOUSE', 'value': 'CLICK'}, None),
         ('view3d.select', {'type': 'LEFTMOUSE', 'value': 'CLICK', 'shift': True}, {'properties': [('toggle', True)]}),
     )
@@ -4865,16 +6387,37 @@ class VIEW3D_WST_normal_align(bpy.types.WorkSpaceTool):
         layout.label(text='v' + ADDON_VERSION)
         native_row = layout.row()
         native_row.operator_context = 'INVOKE_DEFAULT'
-        native_row.operator('object.normal_align_native', text='Native Move', icon='ORIENTATION_LOCAL')
+        native_row.operator('object.normal_align_native', text='Native', icon='ORIENTATION_LOCAL')
+        layout.prop(scene, 'normal_align_object_show_gizmo', text='Gizmo', toggle=True)
+        layout.prop(scene, 'normal_align_object_combined', text='Combined', toggle=True)
+        if scene.normal_align_object_combined:
+            layout.prop(scene, 'normal_align_object_transform_only', text='Transform Only', toggle=True)
+            layout.prop(scene, 'normal_align_object_orientation', text='')
+            draw_flip_pivot(layout, context)
+            layout.prop(scene, 'normal_align_object_cage', text='Cage', toggle=True)
+            if scene.normal_align_object_cage:
+                layout.prop(scene, 'normal_align_object_link_xy', text='Link XY', toggle=True)
+                layout.prop(scene, 'normal_align_object_lock_corners', text='Lock Corners', toggle=True)
         layout.prop(scene.tool_settings,'use_snap',text='Snap',toggle=True)
-        layout.prop(scene, 'normal_align_v180_up_axis', text='Pivot Up')
-        layout.prop(scene, 'normal_align_v178_grab', text='Grab')
-        layout.prop(scene, 'normal_align_v178_mode', text='Target')
-        layout.prop(scene, 'normal_align_v112_alignment', text='Alignment')
-        if scene.normal_align_v112_alignment in {'UPRIGHT', 'WORLD'}: layout.prop(scene,'normal_align_v180_up_axis')
-        if scene.normal_align_v112_alignment == 'WORLD': layout.prop(scene,'normal_align_v181_world_axis', text='World')
-        if scene.normal_align_v112_alignment == 'AXIS': layout.prop(scene, 'normal_align_v178_axis', text='Axis')
-        if scene.normal_align_v112_alignment == 'SURFACE': layout.prop(scene, 'normal_align_v178_heading', text='Heading')
+        # Face grab derives its normal from geometry rather than a pivot axis.
+        if scene.normal_align_v178_grab != 'FACE':
+            layout.prop(scene, 'normal_align_v180_up_axis', text='Pivot Up')
+        # Compact only the tool header; keep the Settings popover full width.
+        if context.region is not None and context.region.type == 'TOOL_HEADER':
+            for prop, label in (('normal_align_v178_grab', 'Grab:'),
+                                ('normal_align_v178_mode', 'Target:')):
+                group = layout.row(align=True)
+                group.label(text=label)
+                field = group.row(align=True)
+                field.ui_units_x = 3.5
+                field.prop(scene, prop, text='')
+        else:
+            layout.prop(scene, 'normal_align_v178_grab', text='Grab')
+            layout.prop(scene, 'normal_align_v178_mode', text='Target')
+        alignment_prop = 'normal_align_object_face_alignment' if scene.normal_align_v178_grab == 'FACE' else 'normal_align_v112_alignment'
+        layout.prop(scene, alignment_prop, text='Alignment')
+        layout.popover(panel='VIEW3D_PT_normal_align_object_settings', text='Settings')
+
 
 class VIEW3D_WST_normal_align_edit(bpy.types.WorkSpaceTool):
     bl_space_type = 'VIEW_3D'
@@ -4910,15 +6453,19 @@ class VIEW3D_WST_normal_align_edit(bpy.types.WorkSpaceTool):
                 soft.prop(scene.tool_settings,'use_proportional_edit',text='Soft',toggle=True)
             row.prop(scene,'normal_align_edit_show_gizmo',text='Gizmo',toggle=True)
             row.prop(scene,'normal_align_edit_scale_cage',text='Cage',toggle=True)
+            if scene.normal_align_edit_scale_cage:
+                row.prop(scene,'normal_align_cage_link_xy',text='Link XY',toggle=True)
             row.operator('mesh.normal_align_duplicate_connected',text='',icon='DUPLICATE')
             draw_slide_tools(layout, scene)
+            if not scene.normal_align_transform_only:
+                layout.prop(scene, 'normal_align_edit_alignment', text='Alignment')
             layout.popover(panel='VIEW3D_PT_normal_align_edit_settings',text='Settings')
         else:
             draw_edit_alignment_settings(layout, scene)
             draw_gizmo_size(layout, context)
 
 
-classes=(slide.MESH_OT_normal_align_slide_mode,slide.MESH_OT_normal_align_slide,OBJECT_OT_normal_align,OBJECT_OT_normal_align_native,MESH_OT_normal_align_edit,MESH_OT_normal_align_axis_move,MESH_OT_normal_align_plane_move,MESH_OT_normal_align_shape_transform,MESH_OT_normal_align_duplicate_connected,VIEW3D_GT_normal_align_handle,VIEW3D_GT_normal_align_edit_handle,VIEW3D_GGT_normal_align_move,VIEW3D_GGT_normal_align_edit,VIEW3D_PT_normal_align_edit_settings,NORMALALIGN_Preferences)
+classes=(slide.MESH_OT_normal_align_slide_mode,slide.MESH_OT_normal_align_slide,OBJECT_OT_normal_align,OBJECT_OT_normal_align_native,OBJECT_OT_normal_align_face_anchor,OBJECT_OT_normal_align_flip_pivot,OBJECT_OT_normal_align_handle_transform,OBJECT_OT_normal_align_rotate,OBJECT_OT_normal_align_cage_scale,MESH_OT_normal_align_edit,MESH_OT_normal_align_axis_move,MESH_OT_normal_align_plane_move,MESH_OT_normal_align_shape_transform,MESH_OT_normal_align_duplicate_connected,VIEW3D_GT_normal_align_handle,VIEW3D_GT_normal_align_edit_handle,VIEW3D_GGT_normal_align_move,VIEW3D_GGT_normal_align_edit,VIEW3D_PT_normal_align_edit_settings,VIEW3D_PT_normal_align_object_settings,NORMALALIGN_Preferences)
 _registration_cleanup = []
 
 def rollback_registration():
@@ -4972,10 +6519,26 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_hide_limit'))
     bpy.types.Scene.normal_align_edit_local_search=BoolProperty(name='Cursor-Local Search',description='Evaluate only faces and neighboring snap elements near the cursor; disable for exhaustive search or loose geometry',default=True)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_local_search'))
+    bpy.types.Scene.normal_align_object_show_gizmo=BoolProperty(name='Object Mode Transform Gizmo', description='Show Normal Align arrows, plane handles and center ring in Object Mode; mesh dragging remains available', default=True, update=redraw_gizmo_viewports)
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_show_gizmo'))
+    bpy.types.Scene.normal_align_object_combined=BoolProperty(name='Combined Object Gizmo',description='Show the Edit Mode style move, rotate and scale handles in Object Mode',default=True,update=redraw_gizmo_viewports)
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_combined'))
+    bpy.types.Scene.normal_align_object_transform_only=BoolProperty(name='Object Transform Only',description='Direct mesh and center drags translate without surface alignment in Combined mode',default=False)
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_transform_only'))
+    bpy.types.Scene.normal_align_object_orientation=EnumProperty(name='Object Gizmo Orientation',items=[('LOCAL','Auto / Face','Follow the grabbed face normal and edge heading; otherwise object axes'),('OBJECT','Local','Active object axes'),('GLOBAL','Global','World axes')],default='LOCAL',update=redraw_gizmo_viewports)
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_orientation'))
+    bpy.types.Scene.normal_align_object_cage=BoolProperty(name='Object Scale Cage',description='Show the oriented bounding box and scaling grips in Combined mode',default=False,update=redraw_gizmo_viewports)
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_cage'))
+    bpy.types.Scene.normal_align_object_link_xy=BoolProperty(name='Object Proportional XY',description='Scale cage XY grips proportionally around the active gizmo pivot without changing the Z factor',default=False,update=redraw_gizmo_viewports)
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_link_xy'))
+    bpy.types.Scene.normal_align_object_lock_corners=BoolProperty(name='Lock Corners',description='Lock corner grips to uniform XYZ scaling; otherwise drag freely in the view plane with independent XYZ factors. The opposite corner stays fixed',default=False,update=redraw_gizmo_viewports)
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_lock_corners'))
     bpy.types.Scene.normal_align_edit_show_gizmo=BoolProperty(name='Transform Gizmo', description='Show move, rotate, scale and center alignment handles independently of the scale cage', default=True, update=redraw_edit_orientation)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_show_gizmo'))
     bpy.types.Scene.normal_align_edit_scale_cage=BoolProperty(name='Scale Cage', description='Show oriented bounds and two-axis scale grips around the affected mesh', default=False, update=redraw_edit_orientation)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_scale_cage'))
+    bpy.types.Scene.normal_align_cage_link_xy=BoolProperty(name='Proportional XY',description='XY cage edge grips scale X and Y together around the active selected face pivot when available, keeping Z unchanged in the active gizmo orientation',default=False,update=redraw_edit_orientation)
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_cage_link_xy'))
     bpy.types.Scene.normal_align_edit_gizmo_orientation=EnumProperty(name='Gizmo Orientation', items=EDIT_GIZMO_ORIENTATION_ITEMS, default='NORMAL', update=redraw_edit_orientation)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_gizmo_orientation'))
     bpy.types.Scene.normal_align_edit_alignment=EnumProperty(name='Edit Alignment', items=EDIT_ALIGNMENT_ITEMS, default='SURFACE')
@@ -5002,8 +6565,16 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_axis_flip'))
     bpy.types.Scene.normal_align_edit_flip=BoolProperty(name='Oppose Grabbed Normal',default=True,description='Align the grabbed element normal toward the target surface')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_flip'))
-    bpy.types.Scene.normal_align_v178_grab=EnumProperty(name='Source Grab',items=GRAB_ITEMS,default='ORIGIN')
+    bpy.types.Scene.normal_align_v178_grab=EnumProperty(name='Source Grab',items=GRAB_ITEMS,default='FACE',update=redraw_gizmo_viewports)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_grab'))
+    bpy.types.Scene.normal_align_object_direct_grab = BoolProperty(
+        name='Direct Grab', default=True,
+        description='Drag a visible unselected mesh directly from its face or nearby vertex; select the source automatically and restore the old selection on cancel')
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_direct_grab'))
+    bpy.types.Scene.normal_align_object_auto_vertex_grab = BoolProperty(
+        name='Auto Vertex Grab', default=True,
+        description='In Face grab mode, use a nearby vertex as the contact pivot while retaining its supporting face normal; otherwise use the face center')
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_auto_vertex_grab'))
     bpy.types.Scene.normal_align_v178_mode=EnumProperty(name='Normal Mode',items=TARGET_ITEMS,default='FACE')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_mode'))
     bpy.types.Scene.normal_align_v112_alignment=EnumProperty(name='Alignment',items=[('PIVOT','Pivot + Grabbed Face','Snap the existing origin and align the grabbed face outward to the target normal'),('SURFACE','Surface + Face Edges','Align normals and actual face edges'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Match existing target axes by rotating the whole object') ],default='PIVOT')
@@ -5028,6 +6599,18 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_twist'))
     bpy.types.Scene.normal_align_v178_offset=FloatProperty(name='Surface Offset',subtype='DISTANCE',default=0)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_offset'))
+    for name, prop in (
+        ('alignment', EnumProperty(name='Alignment', items=EDIT_ALIGNMENT_ITEMS, default='SURFACE')),
+        ('flip', BoolProperty(name='Oppose Normals', default=True)),
+        ('twist', FloatProperty(name='Twist', subtype='ANGLE', default=0)),
+        ('offset', FloatProperty(name='Surface Offset', subtype='DISTANCE', default=0)),
+        ('pitch', FloatProperty(name='Up / Down', subtype='ANGLE', default=0)),
+        ('yaw', FloatProperty(name='Left / Right', subtype='ANGLE', default=0)),
+        ('axis_flip', BoolProperty(name='Flip Axis 180°', default=False)),
+    ):
+        prop_name = 'normal_align_object_face_' + name
+        setattr(bpy.types.Scene, prop_name, prop)
+        _registration_cleanup.append(lambda n=prop_name: delattr(bpy.types.Scene, n))
     addon = bpy.context.preferences.addons.get(NORMALALIGN_Preferences.bl_idname)
     set_sidebar_visible(bool(addon and addon.preferences.show_sidebar_panel))
     _registration_cleanup.append(lambda: set_sidebar_visible(False))
@@ -5074,6 +6657,7 @@ def unregister():
         _idle_profile.clear()
         _post_commit_timing.clear()
         _repeat_snap.clear()
+        _object_cage_projection_cache.clear()
         set_sidebar_visible(False)
     finally:
         rollback_registration()

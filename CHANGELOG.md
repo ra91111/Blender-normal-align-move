@@ -1,5 +1,186 @@
 # Changelog
 
+## 2.0.59 — Object Mode Direct Grab
+
+- Add Direct Grab in Object Mode Settings, enabled by default.
+- Pick unselected visible meshes from the original mouse press, using native selection rules and the existing face/vertex picker.
+- Restore prior selection on cancellation or failed source picking; retain the picked source for F9 redo.
+- Preserve ordinary clicks, gizmo behavior, compact toolbar and Edit Mode.
+
+## 2.0.58 — Compact Native button
+
+- Rename the Object Mode toolbar button to Native.
+- Retain the compact Grab and Target fields introduced in 2.0.57. No transform changes.
+
+## 2.0.57 — Compact Object Mode toolbar
+
+- Narrow the Grab and Target dropdowns in the tool header to 3.5 UI units each.
+- Keep full-size Settings controls and all enum choices; no transformation behavior changes.
+
+## 2.0.56 — Free Object Mode cage corners
+
+- Corner grips default to independent XYZ scaling with a view-plane drag, anchored at the opposite corner.
+- Add Lock Corners to the toolbar and Settings to restore uniform XYZ corner scaling.
+- Keep face, edge, Link XY, normal gizmo and Edit Mode behavior unchanged.
+
+## 2.0.55 — One-sided scaling for all Object Mode cage grips
+
+- Anchor the 12 edge grips to their opposite edges for two-axis scaling, including Link XY.
+- Anchor the eight corner grips to their opposite corners for uniform scaling.
+- Retain the six one-sided face-center grips and use the same anchor for visibility, drag, snapping and transformation.
+- Leave the regular gizmo scale handles, remembered contact, Flip Pivot and Edit Mode behavior unchanged.
+
+## 2.0.54 — One-sided Object Mode cage scaling
+
+- Anchor each face-center cage grip to the opposite bounding plane, preserving the displayed orientation.
+- Use the same anchor for handle visibility, drag constraints, geometry snapping and the scale transform.
+- Preserve the remembered face/vertex and Flip Pivot anchors; leave edge, corner, normal gizmo scales and Edit Mode unchanged.
+
+## 2.0.53 — Exact flipped surface contact
+
+- Calculate opposite-side X flip contact from evaluated mesh vertices rather than conservative local bounding-box corners.
+- Preserve the requested Surface Offset and original grab point; apply the correction during drag and F9 redo.
+- Cache support projections within the placement; retain conservative bounds fallback for invalid geometry.
+- Leave scale operators and Edit Mode unchanged.
+
+## 2.0.52 — Stabilize Object Mode scale after Flip Pivot
+
+- Store the opposite pivot as a mesh-local point instead of recalculating it on every redraw; migrate legacy boolean states on scale.
+- Use one coherent frame for scale and display, preserve the flipped contact during exact mesh residual scaling and restore it on cancellation.
+- Improve scale picking, depth-aligned single-axis grip fallback and small-object transform validation.
+- Report unsupported exact oblique scales instead of silently cancelling. Edit Mode unchanged.
+
+## 2.0.51 — Opposite bounding-face gizmo pivot
+
+- Add reversible per-object Flip Pivot in the Combined Object Mode toolbar and Settings.
+- Move the virtual pivot to the opposite evaluated bounding-box face; Auto / Face reverses the normal.
+- Use the effective frame for display, center-ring placement, translation, rotation and scaling. Restore the original grab on toggle; a new grab resets the flip.
+- No object transform or mesh change on toggle; Edit Mode unchanged.
+
+## 2.0.50 — Combined Object Mode Move repair
+
+- Replace unsupported Translate center override with explicit world-space axis and plane movement in Combined mode.
+- Freeze the displayed face frame at drag start; preserve object rotation, scale and mesh geometry.
+- Support precision, constrained contact snapping, cancellation and undo; leave native Move-only mode and Edit Mode intact.
+
+## 2.0.49 — Opposite-side Object Mode flip
+
+- X / Flip Axis 180° now aligns the flipped source bounding-box support side to the target plane instead of embedding the object.
+- Keep tangential grab position, surface offset, original mesh and origin; use captured bounds for F9 and reversible flip.
+- Edit Mode unchanged.
+
+## 2.0.48 — Automatic Object Mode vertex grabbing
+
+- Auto Vertex Grab enabled by default in Face mode.
+- Nearby source vertices take priority over face centers using a bounded screen-space search at the original press.
+- Preserve the supporting face normal and heading; use the vertex as the origin-independent contact pivot.
+- Independent of target snapping; disable in Object Mode Settings for face-center-only grabbing. Edit Mode unchanged.
+
+## 2.0.47 — Object Mode rotation axis correction
+
+- Bind the X, Y, Z and view rings directly to a dedicated modal rotation operator.
+- Freeze the displayed face-frame axis and pivot at drag start; use rigid world rotation rather than native Local orientation overrides.
+- Preserve the face center and mesh data, support precision, angular snapping, cancellation and undo.
+- Reject locked or constrained objects and rotations that require parent-space shear. Edit Mode and scaling unchanged.
+
+## 2.0.46 — Exact grabbed-face cage scaling
+
+- Auto / Face axis and cage scaling now retain the requested face-frame affine transform even when it requires shear.
+- Use ordinary object TRS for representable transforms; use a private mesh copy with a mesh-local residual for genuinely oblique transforms, preserving the world-space face center.
+- Update the stored face normal, heading and anchor together with mesh deformation; restore the original mesh and anchor on cancellation.
+- Oblique mesh fallback is limited to meshes without active modifiers, shape keys, custom normals or children. Local/Global and Edit Mode behavior is unchanged.
+
+## 2.0.45 — Object Mode cage midpoint scaling
+
+- Restore cage face-center and axis scale handles in Auto / Face mode when a requested nonuniform transform would require shear.
+- Keep exact scaling on compatible axes; stabilize nearly axial face directions and preserve existing local rotation for collinear scales.
+- For genuinely oblique axes, use an explicitly indicated shear-free scale approximation instead of refusing the drag. The grabbed-face center stays fixed; mesh data is not changed.
+- Retain Link XY, uniform scaling, snap controls, undo and Edit Mode behavior. Exact arbitrary-axis deformation still requires Edit Mode.
+
+## 2.0.44 — Adjustable gizmo thickness
+
+- Add independent Object and Edit Mode Gizmo Thickness preferences (1–6, default 2), next to Gizmo Size in both Settings menus.
+- Use screen-space polyline rendering for custom rings and cage outlines; adjust solid move shafts when thickness changes.
+- Preserve handle positions, transforms, native Object Mode center ring, and existing size settings. No alignment or scaling logic changes.
+
+## 2.0.43 — Face-oriented Object Mode cage
+
+- Fit the cage to actual evaluated mesh extents in the grabbed-face frame; cache oblique projection intervals and retain the fast bounding-box path for aligned axes.
+- In Auto / Face, cage and scale handles act on the active grabbed object only. Local and Global keep selection-wide scaling.
+- Solve cage drag constraints in 3D, with a continuous screen-space fallback near parallel rays.
+- Refuse face-frame transforms requiring unsupported shear rather than silently distorting the requested scale; retain mesh data and origin.
+- Edit Mode unchanged. Live Blender testing remains required.
+
+## 2.0.42 — Object Mode anchored scaling
+
+- Route axis scale, uniform scale and cage grips through one grabbed-face-anchored scale operator.
+- Calculate scale in parent space and compensate translation so the grabbed face center remains fixed, independent of Blender’s native pivot mode.
+- Avoid introducing unsupported shear: use exact scale when representable and a shear-free local-scale approximation otherwise.
+- Preserve mesh data, origins relative to the mesh, precision movement, incremental snapping and cage snapping. Reject active constraints, locked location/scale and singular transforms.
+- Edit Mode unchanged; live interactive validation still required.
+
+## 2.0.41 — Object Mode defaults
+
+- Default to Combined gizmo and Face grab, with Auto / Face orientation and face-to-face alignment.
+- Default Object Mode gizmo size to 65%, independently of the existing Edit Mode size preference.
+- Hide Pivot Up from the Object Mode toolbar in Face grab mode; retain axis options for relevant presets.
+- Preserve saved scene settings and Blender’s native snap settings. No alignment math or Edit Mode behavior changes.
+
+## 2.0.40 — Object Mode grabbed-face gizmo fix
+
+- Decouple gizmo drawing from native transform operator properties; resolve face pivot and orientation when a handle is invoked.
+- Set the face anchor on source pickup, including a face click without moving the active object. Restore the previous anchor on cancellation.
+- Derive the gizmo position and orientation from the same world-space face frame; hide uninitialized handles until positioned.
+- Reject source face-center picks without a valid polygon. Preserve actual object origins and Edit Mode behavior.
+
+## 2.0.39 — Grabbed-face Object Mode pivot
+
+- Combined gizmo follows the last successfully grabbed face center and normal in Face grab mode.
+- Store the anchor and frame in object-local coordinates; reuse for subsequent transforms and redo without changing the object origin.
+- Native move, rotation, scaling and cage grips use the face pivot; center-ring dragging reuses the face anchor.
+- Auto / Face orientation follows the face; explicit Local and Global axes remain available.
+- Synchronize component version metadata.
+
+## 2.0.38 — Consistent alignment menus
+
+- Share alignment control order and labels across Object and Edit Mode settings and custom alignment redo panels.
+- Add Object Mode Settings popover and expose Alignment in the Edit Mode header.
+- Add independent persistent face-grab alignment and adjustment settings; keep face-center contact independent of object origin.
+- Add editable alignment options to Fast Component Transform F9 redo after successful surface alignment, using stored source and target frames.
+- Retain free-move and vertex-only redo controls, native transforms, and existing gizmo settings.
+
+## 2.0.37 — Combined Object Mode gizmo
+
+- Add optional Edit Mode-style combined Move, Rotate, Scale, view rotation and uniform scale handles in Object Mode.
+- Add independent Local/Global orientation, Transform Only, Cage and Link XY settings.
+- Scale selected mesh objects from the active origin using face, edge and corner cage grips; support precision, incremental and single-object geometry snapping.
+- Retain the original Move layout, gizmo visibility, face-grab alignment and Edit Mode functionality.
+- Native object handles do not need Edit Mode GPU mesh deformation. Live Blender testing remains pending.
+
+## 2.0.36 — Origin-independent face placement
+
+- Add Object Mode Grab → Face: direct face-center contact with opposing normals by default, independent of the origin and axis presets.
+- Preserve the existing origin-grab and center-ring behavior; start face drags with zero offset and rotation adjustments without overwriting origin-mode settings.
+- Support surface heading, drag adjustments, F9 redo and the existing gizmo visibility option.
+
+## 2.0.35 — Object Mode gizmo visibility
+
+- Add an independent, scene-saved Gizmo toggle in the Object Mode tool header and optional sidebar. Hide arrows, planes and center ring without disabling direct mesh alignment or changing global gizmo settings.
+- Correct the Fast Transform linked XY face-pivot helper import and synchronize displayed version labels.
+- Exclude compiled Python caches from distribution archives.
+
+## 2.0.34 — Selected face pivot
+
+- Use the active selected face center for proportional XY cage scaling when available, retaining the previous pivot as a fallback.
+
+## 2.0.33 — Proportional XY cage and surface contact
+
+- Add optional Link XY cage scaling to regular and Fast Component Transform paths: one scale factor for X and Y, Z unchanged.
+- Prefer supporting face normals over averaged vertex/edge normals when Target is Face; retain explicit smooth and vertex normal modes.
+- Retry evaluated Object Mode targets after a scene-ray miss and handle short drags ending on release.
+- Fall back to surface alignment when discrete edit-mode snapping misses, and preserve the last valid contact on small release-only misses in regular and Fast Transform modes.
+- Preserve independent cage scaling, origins, undo and slide modes. Runtime Blender testing is still required.
+
 ## 2.0.32 — Persistent GPU slide modes
 
 - Vertex Slide and Edge Slide are mutually exclusive persistent toolbar modes; drag the Move gizmo to slide and click the active button to exit.
