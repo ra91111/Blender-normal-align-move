@@ -1,54 +1,53 @@
-# Normal Align 1.2.6
-The Normal Align sidebar tab is hidden by default. Enable Show Sidebar Panel in the extension preferences to restore it. Save Blender preferences to retain the choice. Toolbar, shortcuts and alignment behavior are unchanged.
+# Normal Align 2.0.32
 
-# Normal Align 1.2.5
-Saved alignment mode, target normal, pivot axis, flip, twist, tilt and offset are reused on every drag. Confirmed edits are saved for both center and mesh drags. Center dragging always uses the existing origin without replacing the saved mesh grab mode. Axis handles no longer apply the global snapping preset; Native Move explicitly applies it. R still resets rotations on request. Existing saved flip values are respected; new scenes default to outward alignment.
+**Move, snap and align geometry with a combined transform gizmo.**
 
-# Normal Align 1.2.3
+Normal Align combines surface placement in Object Mode with connected-island and component editing in Mesh Edit Mode. The Fast Transform engine provides a deferred GPU preview for supported operations on dense meshes.
 
-Select Normal Align in the Object Mode toolbar. Drag the interactive white center ring from the active object's existing origin, even inside empty geometry. The ring invokes Blender's native unconstrained Move with Face Project and Align Rotation to Target. Colored arrows invoke constrained native Move. Drag the mesh itself for advanced custom alignment. Alt+N still activates Blender's exact built-in Move tool with the same preset. The custom toolbar gizmo uses Blender gizmo primitives, not the original visual-only overlay. Settings are applied when a handle is invoked and persist in the scene.
+- Minimum Blender version: 4.5.0. Intended for Blender 4.5–5.3.
+- License: GPL-3.0-or-later; bundled toolbar icon and generator: CC0-1.0.
+- [Blender Extensions listing](https://extensions.blender.org/add-ons/normal-align/)
 
-# Normal Align 1.2.1
+## Installation
 
-Default workflow: in Object Mode press Alt+N or use N-panel > Normal Align > Normal Align - Native Move. This applies the native Blender snapping preset and activates the actual Move tool. Drag the white center handle for unconstrained movement, or use the colored axes/planes for constrained movement. The transform pivot is Active Element, placing the native Move gizmo at the active object’s existing origin even with multiple objects selected. Snap Base remains Center. This changes scene snapping and orientation settings and leaves them enabled until changed manually. The advanced custom alignment toolbar tool remains available under Normal Align (Advanced); its header also has a Native Move button. No changes are made to mesh data or the object's local origin.
+In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.32.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
 
-# Normal Align 1.1.0
+Open the 3D Viewport toolbar (`T`) and activate **Normal Align**, located near the Transform tool.
 
-Blender 4.5 LTS or newer. Install the ZIP from Preferences > Get Extensions > Install from Disk. Select a mesh in Object Mode, activate Normal Align in the toolbar or press Alt+N, then hold LMB on the source and drag. Release to confirm; Esc cancels.
+## Object Mode
 
-## Alignment modes
-- Surface + Face Edges: exact picked face normals and polygon headings.
-- Local Axis to Surface: exact picked normal in Auto, or a signed local axis.
-- Local Up to Surface (default): chosen local axis points outward along the target normal.
-- World Axis to Surface: chosen local axis follows the normal; heading follows a projected world axis.
-- Match Target XYZ: copies target rotation; does not guarantee normal alignment.
+Drag the white center ring to place the active object by its existing origin, or drag the mesh using the chosen source grab mode. Hover over the target surface, release to confirm, or press Esc to cancel. The colored arrows and plane squares use constrained native Move operations. The tool does not rewrite the object's origin or mesh geometry. The separate Native Move preset sets Blender's snapping and orientation options; requires confirmation when invoked from the UI; these settings remain changed until adjusted again. Custom handles are exclusive to the active Normal Align toolbar tool. Invoking the operator from search while another tool is active does not add a second transform overlay.
 
-Source Grab: Object Origin (default), Surface Point or Vertex. Object Origin places the existing pivot at the target hit point, plus any selected offset. Local Up to Surface defaults to +Z. Existing saved scene settings are retained; select Object Origin and Local Up to Surface manually if needed. A live RGB local-axis indicator and pivot ring follow the object during dragging, even over opaque geometry. The indicator is a visual overlay, not an interactive transform handle. Target normals: Face, Smooth or Vertex. Free dragging works outside target geometry.
+## Edit Mode
 
-## Controls
-Arrows: quarter turns; X: flip; F: oppose normals (where applicable); R: reset rotations; wheel: twist; Shift+wheel: offset; F9: adjust; Ctrl+Z: undo. Extra rotations can override exact normal alignment. Confirmed settings are remembered per scene; save the blend file to retain them.
+Select vertices, edges or faces and activate Normal Align. Use the Move dropdown in the tool header:
 
-## Origin protection
-The tool writes only the source object world transform. It does not edit mesh data, redefine local axes, relocate the origin relative to geometry or apply transforms. The origin moves in world space with the object. Existing modifiers, constraints or parent transforms may affect the evaluated result; test complex rigs separately. Target mesh data is not edited.
+| Move scope | Behavior |
+| --- | --- |
+| Smart Element Grab | Transform all visible connected islands touched by the selection. |
+| Selected Only | Transform only selected components; neighboring geometry may deform. |
 
-## License and testing
-Code: GPL-3.0-or-later. Toolbar icon: CC0-1.0; generator included. No external dependencies or network permissions. Python syntax and archive checks passed; interactive Blender testing and official platform validation remain outstanding.
+**Fast Transform** enables the deferred GPU engine. **Transform Only** disables surface alignment and target snapping while retaining increment controls. The compact header exposes Move scope, magnet, Step, Soft, Gizmo, Cage and duplication controls; additional options are in Settings. The extended tool header also provides Vertex Slide and Edge Slide.
 
-## Version 1.1.1
-The local-axis pivot overlay appears as soon as Normal Align is selected in the toolbar and a mesh is selected. It stays visible before, during and after dragging, follows selection and transforms, and disappears when another tool is selected (except during a keyboard-invoked Normal Align operation). The overlay is visual, not an interactive transform handle. No timer or file-load handler is used.
+| Gizmo handle | Operation |
+| --- | --- |
+| X/Y/Z arrows | Constrained translation |
+| Plane squares | Two-axis translation |
+| Colored rings | Rotation around gizmo axes |
+| Outer white ring | View-axis rotation |
+| Axis cubes | Single-axis scale |
+| Outer scale icon | Uniform scale |
+| White center ring | Free move or surface alignment |
+| Scale Cage | One-axis face, two-axis edge and uniform corner scaling |
 
-## 1.1.2
-Pivot + Grabbed Face is the new default. Grab the outward-facing planar face; its exact normal aligns to the target normal while the existing object origin snaps to the target. F reverses the normal; R resets rotation offsets. Automatic mode resets tilt on each new drag. The previous explicit axis and face modes remain available. Existing scenes start with the new alignment mode; other saved settings are retained.
+### Topology slides
 
+Select vertices or an eligible edge loop, then click **Vertex Slide** or **Edge Slide** in the tool header. The active button stays highlighted; click again to return to regular Move. Drag the Move arrows, plane grips or white center grip. Rotation and scale handles are temporarily hidden while slide mode is active; existing Move scope and gizmo settings are preserved. Slides act on selected elements only.
 
-### 1.2.3
-- Fixed oversized interactive gizmos by using Blender zoom-independent sizing.
+With Fast Transform and GPU Preview enabled, vertex slides follow stationary connected edges, and supported edge paths slide coherently along adjacent quad strips. The GPU preview builds local deformation rails once, draws a shaded or wire patch and commits once on release. No surface-snapping BVH is needed. The axis arrow chooses a screen-projected direction; plane and center grips choose direction from the initial mouse motion. Shift enables fine movement, Ctrl toggles 0.1 (Shift+Ctrl 0.01) slide-factor increments, and Esc cancels. Slide factors are clamped to existing edge endpoints. The selected topology and UV coordinates are retained; the fast geometry-only slide does not interpolate UVs or other face attributes.
 
-### 1.2.4
-The Normal Align toolbar center ring starts the live custom pivot drag directly, without picking source geometry. The existing origin follows the target hit and the chosen Pivot Up axis (default +Z) aligns to its normal. Axis arrows still use native constrained translation. The separate Native Move preset remains available.
+When Fast Transform is off, or for irregular topology, Auto Merge, edit symmetry, shape keys, deformation cages, very large selections or requested face attribute/UV correction, Blender's native slide is used. **Native Slide UV Correction** in Settings opts into native sliding. Native slide direction follows Blender's mouse-driven behavior, rather than a strict gizmo axis. Normal native undo is retained in both modes. Large mesh visibility refresh and undo can still introduce delays. The GPU slide shaders and interactive behavior require live Blender testing.
 
-### 1.2.5
-Saved alignment mode, target normal, pivot axis, flip, twist, tilt and offset are reused on every drag. Confirmed edits are saved for both center and mesh drags. Center dragging always uses the existing origin without replacing the saved mesh grab mode. Axis handles no longer apply the global snapping preset; Native Move explicitly applies it. R still resets rotations on request. Existing saved flip values are respected; new scenes default to outward alignment.
+### Dense-mesh latency
 
-### 1.2.6
-The Normal Align sidebar tab is hidden by default. Enable Show Sidebar Panel in the extension preferences to restore it. Save Blender preferences to retain the choice. Toolbar, shortcuts and alignment behavior are unchanged.
+For the lowest drag-start synchronization overhead, use **Shaded Overlay (Fast)** in Edit Mode Settings. The original geometry remains visible until release. **Shaded + Hide Original** remains the default and requires native mesh visibility synchronization. The experimental stationary BVH cache is still opt-in; profiling reports cache misses and the interval from preview preparation completion to the first draw. Undo remains native and retains separate undo steps.
