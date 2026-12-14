@@ -18,7 +18,7 @@ from bpy.props import EnumProperty, FloatProperty, BoolProperty, FloatVectorProp
 
 from .performance import DisplayCache, RepeatSnapCache, evaluated_ray_candidate, ray_intersects_bounds
 
-ADDON_VERSION = "2.0.59"
+ADDON_VERSION = "2.0.62"
 
 
 def hide_source_for_preview(context):
@@ -1664,8 +1664,15 @@ def resolve_edit_grab(context, region, rv, window_xy, meshes, single_element, ow
     Preserve exact-click anchors on edges/faces when requested, using only
     the selected element's geometry, not a BVH of the entire edited mesh.
     """
-    if linked_grab_scope(context.scene) and single_element is not None:
+    direct_source = getattr(owner, '_direct_source', None)
+    if direct_source is not None:
+        ob, bm, single_element = direct_source
+        mat = next(row[2] for row in meshes if row[0] == ob)
+    elif linked_grab_scope(context.scene) and single_element is not None:
         ob, bm, mat, _, _ = meshes[0]
+    else:
+        return pick_edit_element(context, region, rv, window_xy, meshes, owner)
+    if single_element is not None:
         point = mat @ element_center(single_element)
         if context.scene.normal_align_edit_grab != 'FACE_CENTER':
             xy = Vector((window_xy[0]-region.x, window_xy[1]-region.y))
@@ -2209,6 +2216,127 @@ def edit_has_selection(context):
                for ob in context.objects_in_mode_unique_data)
 
 
+def capture_edit_selection(context):
+    """Keep selected elements/history only; no coordinate or whole-mesh copy."""
+    state = []
+    for ob in context.objects_in_mode_unique_data:
+        if ob.type != 'MESH':
+            continue
+        bm = bmesh.from_edit_mesh(ob.data)
+        verts = visible_selected_vertices(ob, bm)
+        edges = {ed for v in verts for ed in v.link_edges if ed.select and not ed.hide}
+        faces = {f for v in verts for f in v.link_faces if f.select and not f.hide}
+        state.append((ob, bm, (set(verts), edges, faces),
+                      tuple(bm.select_history), bm.faces.active))
+    return (context.active_object, state)
+
+
+def restore_edit_selection(context, state):
+    if state is None or context.mode != 'EDIT_MESH':
+        return
+    active, rows = state
+    bpy.ops.mesh.select_all('EXEC_DEFAULT', False, action='DESELECT')
+    for ob, bm, groups, history, active_face in rows:
+        if not bm.is_valid or ob.mode != 'EDIT':
+            continue
+        # Deselect already synchronized the empty rows. Avoid publishing
+        # untouched meshes just to restore an empty selection/history.
+        if not any(groups) and not history and bm.faces.active == active_face:
+            continue
+        for group in groups:
+            for elem in group:
+                if elem.is_valid and not elem.hide:
+                    elem.select = True
+        bm.select_flush_mode()
+        bm.select_history.clear()
+        for elem in history:
+            if elem.is_valid and elem.select and not elem.hide:
+                bm.select_history.add(elem)
+        bm.faces.active = active_face if active_face is not None and active_face.is_valid else None
+        bmesh.update_edit_mesh(ob.data, loop_triangles=False, destructive=False)
+    if active is not None and active.mode == 'EDIT':
+        context.view_layer.objects.active = active
+
+
+def pick_direct_edit_source(context, region, window_xy):
+    """Return (source, previous selection if changed). Native pick respects
+    vertex/edge/face mode, X-ray, visibility and multi-object edit mode.
+    A drag on an already selected element retains the multi-selection.
+    """
+    before = capture_edit_selection(context)
+    try:
+        # Clear the old selection first: a native pick on a selected element
+        # can otherwise retain the entire selection, obscuring the true source.
+        if any(groups[0] for _, _, groups, _, _ in before[1]):
+            bpy.ops.mesh.select_all('EXEC_DEFAULT', False, action='DESELECT')
+        result = bpy.ops.view3d.select('EXEC_DEFAULT', False,
+            location=(window_xy[0]-region.x, window_xy[1]-region.y),
+            extend=False, toggle=False, deselect=False, deselect_all=True, select_passthrough=False)
+        if 'FINISHED' not in result:
+            restore_edit_selection(context, before)
+            return None, None
+        vm, em, fm = context.scene.tool_settings.mesh_select_mode
+        enabled = ((fm, bmesh.types.BMFace), (em, bmesh.types.BMEdge), (vm, bmesh.types.BMVert))
+        source = None
+        for ob in context.objects_in_mode_unique_data:
+            if ob.type != 'MESH':
+                continue
+            bm = bmesh.from_edit_mesh(ob.data)
+            # Native selection sets history (or active face). Prefer these
+            # over potentially stale Mesh.total_vert_sel immediately after pick.
+            candidates = (bm.select_history.active, bm.faces.active)
+            elem = next((el for use, typ in enabled if use for el in candidates
+                         if isinstance(el, typ) and el.is_valid and el.select and not el.hide), None)
+            if elem is None and ob.data.total_vert_sel:
+                verts = visible_selected_vertices(ob, bm)
+                if verts:
+                    elem = single_selected_element(context, [(ob,bm,None,None,[(v,None) for v in verts])])
+            if elem is not None:
+                source = (ob, bm, elem)
+                # Synchronize native counts if the selection has not yet been
+                # published to the Mesh, without tessellating unchanged faces.
+                if ob.data.total_vert_sel != len(element_vertices(elem)):
+                    bmesh.update_edit_mesh(ob.data, loop_triangles=False, destructive=False)
+                break
+        if source is None:
+            restore_edit_selection(context, before)
+            return None, None
+        ob, bm, elem = source
+        old_groups = next((groups for old_ob, _, groups, _, _ in before[1] if old_ob == ob), ())
+        if any(elem in group for group in old_groups):
+            restore_edit_selection(context, before)
+            return source, None
+        return source, before
+    except Exception:
+        restore_edit_selection(context, before)
+        raise
+
+
+def direct_source_id(source):
+    ob, bm, elem = source
+    kind = element_kind(elem)
+    {'VERTEX': bm.verts, 'EDGE': bm.edges, 'FACE': bm.faces}[kind].index_update()
+    return ob.name, kind, elem.index
+
+
+def select_redo_direct_source(context, ob, bm, elem):
+    """Redo can start with the prior (possibly nonempty) selection restored."""
+    before = capture_edit_selection(context)
+    try:
+        bpy.ops.mesh.select_all('EXEC_DEFAULT', False, action='DESELECT')
+        elem.select_set(True)
+        bm.select_flush_mode()
+        bm.select_history.clear()
+        bm.select_history.add(elem)
+        if isinstance(elem, bmesh.types.BMFace):
+            bm.faces.active = elem
+        context.view_layer.objects.active = ob
+        bmesh.update_edit_mesh(ob.data, loop_triangles=False, destructive=False)
+    except Exception:
+        restore_edit_selection(context, before)
+        raise
+
+
 def direct_edit_element(bm, kind, index):
     seq = {'VERTEX': bm.verts, 'EDGE': bm.edges, 'FACE': bm.faces}.get(kind)
     if seq is None or index < 0 or index >= len(seq): return None
@@ -2271,6 +2399,8 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
         self._waiting_for_drag = False
         self._prepared_drag = False
         self._direct_selection_active = False
+        self._direct_selection_before = None
+        self._direct_source = None
         self.redo_direct_object = self.redo_direct_kind = ''
         self.redo_direct_index = -1
         self.redo_ready = False
@@ -2300,12 +2430,11 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
             return {'CANCELLED'}
 
     def restore_direct_selection(self, c):
-        # Only called for an initially empty selection, after preview visibility
-        # is restored. The temporary pick is part of the transform, not its own undo step.
-        if not getattr(self, '_direct_selection_active', False): return
+        state = getattr(self, '_direct_selection_before', None)
+        self._direct_selection_before = None
         self._direct_selection_active = False
-        if c.mode == 'EDIT_MESH':
-            bpy.ops.mesh.select_all('EXEC_DEFAULT', False, action='DESELECT')
+        self._direct_source = None
+        restore_edit_selection(c, state)
 
     def prepare_drag(self, c, e, deferred_start=None):
         setup_started = perf_counter()
@@ -2318,18 +2447,11 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
         self.region, self.rv, self.area = c.region, c.region_data, c.area
         self.start = deferred_start if deferred_start is not None else ((e.mouse_x, e.mouse_y) if e.value == 'PRESS' else drag_press(e))
         if (self.face_drag and not self.pivot_drag
-                and linked_grab_scope(c.scene)
-                and c.scene.normal_align_edit_direct_grab and not edit_has_selection(c)):
-            # Native picking honors vertex/edge/face mode, X-ray and visibility.
-            # Pick at the mouse-down location, not the current drag position.
-            # Do not push an independent selection undo step.
-            self._direct_selection_active = True
-            bpy.ops.view3d.select('EXEC_DEFAULT', False,
-                location=(self.start[0]-self.region.x, self.start[1]-self.region.y),
-                deselect_all=True)
-            if not edit_has_selection(c):
-                self.restore_direct_selection(c)
-                return {'CANCELLED'}
+                and c.scene.normal_align_edit_direct_grab):
+            self._direct_source, self._direct_selection_before = pick_direct_edit_source(c, self.region, self.start)
+            if self._direct_source is None:
+                return {'CANCELLED', 'PASS_THROUGH'}
+            self._direct_selection_active = self._direct_selection_before is not None
         self.obj = c.active_object
         self.bm, verts = None, []
         self.local_surface = None
@@ -2372,12 +2494,7 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
             if single_element is None:
                 self.restore_direct_selection(c)
                 return {'CANCELLED'}
-            ob,bm,_,_,_ = self.meshes[0]
-            kind = element_kind(single_element)
-            seq = {'VERTEX': bm.verts, 'EDGE': bm.edges, 'FACE': bm.faces}[kind]
-            seq.index_update()
-            self.redo_direct_object, self.redo_direct_kind = ob.name, kind
-            self.redo_direct_index = single_element.index
+            self.redo_direct_object, self.redo_direct_kind, self.redo_direct_index = direct_source_id(self._direct_source)
         if self.pivot_drag and single_element is not None:
             source_element = single_element
             self.face_drag = True
@@ -2387,7 +2504,7 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
             # A multi-element Smart free/step drag already uses its selection
             # pivot when the source is missed. Avoid the full source visibility
             # BVH in this explicitly non-aligning mode.
-            if (linked_grab_scope(c.scene) and single_element is None and
+            if (self._direct_source is None and linked_grab_scope(c.scene) and single_element is None and
                     (c.scene.normal_align_transform_only or linked_step_mode(c.scene))):
                 hit = None
             else:
@@ -2661,6 +2778,7 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
         if e.type == 'LEFTMOUSE' and e.value in {'RELEASE', 'CLICK'}:
             if not self.changed and self.select_on_click and (Vector((e.mouse_x, e.mouse_y))-Vector(self.start)).length < 3:
                 self.cleanup()
+                self.restore_direct_selection(c)
                 # A plain click is still Blender's own mesh selection operation.
                 bpy.ops.view3d.select('EXEC_DEFAULT', location=(self.start[0]-self.region.x, self.start[1]-self.region.y), deselect_all=True)
                 return {'CANCELLED'}
@@ -2675,6 +2793,8 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
                 finalize_live_shape(self.meshes, self.last_world_transform, regions)
             self.cleanup()
             self._direct_selection_active = False
+            self._direct_selection_before = None
+            self._direct_source = None
             self.redo_ready = True
             self.remember_settings(c)
             release_transform_snapshots(self)
@@ -2883,7 +3003,8 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
                 return {'CANCELLED'}
             meshes.append((ob, bm, mat, mat.inverted_safe(), [(v, v.co.copy()) for v in selected]))
         direct = None
-        if not meshes and self.redo_direct_object and self.redo_direct_index >= 0:
+        if self.redo_direct_object and self.redo_direct_index >= 0:
+            meshes = []
             ob = next((ob for ob in c.objects_in_mode_unique_data if ob.type == 'MESH' and ob.name == self.redo_direct_object), None)
             if ob is not None:
                 bm = bmesh.from_edit_mesh(ob.data)
@@ -2891,7 +3012,7 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
                 mat = ob.matrix_world.copy()
                 if elem is not None and abs(mat.to_3x3().determinant()) >= 1e-12:
                     meshes = [(ob,bm,mat,mat.inverted_safe(),[(v,v.co.copy()) for v in element_vertices(elem)])]
-                    direct = (bm, elem)
+                    direct = (ob, bm, elem)
         if not meshes or self.selection_signature(meshes) != self.redo_signature:
             self.report({'WARNING'}, 'The original mesh selection or coordinates have changed; start a new drag')
             return {'CANCELLED'}
@@ -2899,15 +3020,11 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
             meshes = expand_linked_snapshots(meshes)
         try:
             self.transform_meshes(meshes, self.alignment_transform())
-            if direct is not None:
-                bm, elem = direct
-                elem.select_set(True)
-                bm.select_flush_mode()
-                bm.select_history.add(elem)
-                if isinstance(elem,bmesh.types.BMFace): bm.faces.active = elem
             for ob, bm, _, _, _ in meshes:
                 bm.normal_update()
                 bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)
+            if direct is not None:
+                select_redo_direct_source(c, *direct)
         except Exception as exc:
             for ob, bm, _, _, originals in meshes:
                 if bm.is_valid:
@@ -2915,8 +3032,6 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
                         if v.is_valid: v.co = co
                     bm.normal_update()
                     bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)
-            if direct is not None:
-                bpy.ops.mesh.select_all('EXEC_DEFAULT', False, action='DESELECT')
             self.report({'ERROR'}, 'Normal Align: ' + str(exc))
             return {'CANCELLED'}
         self.remember_settings(c)
@@ -3417,29 +3532,6 @@ class MESH_OT_normal_align_plane_move(bpy.types.Operator):
 
 
 
-
-def active_selected_face_pivot_world(context):
-    """Active selected face center in world space, if available."""
-    obj = context.active_object
-    if obj is None or obj.type != 'MESH' or context.mode != 'EDIT_MESH':
-        return None
-    bm = bmesh.from_edit_mesh(obj.data)
-    face = bm.faces.active
-    if face is None or not face.is_valid or not face.select or face.hide:
-        active = bm.select_history.active
-        if isinstance(active, bmesh.types.BMFace) and active.is_valid and active.select and not active.hide:
-            face = active
-        else:
-            return None
-    return obj.matrix_world @ face.calc_center_median()
-
-
-def linked_xy_scale_pivot(context, fallback=None):
-    """Prefer the active selected face as the anchor pivot for proportional XY cage scaling."""
-    face_pivot = active_selected_face_pivot_world(context)
-    if face_pivot is not None:
-        return face_pivot
-    return None if fallback is None else Vector(fallback)
 
 def connected_transform_pivot(context, selected=None, selection_cache=None):
     obj = context.active_object
@@ -4111,6 +4203,63 @@ def shape_scale_factors(axis, factor, factor_v=1.0, factor_w=1.0):
     return tuple(factors)
 
 
+class EditCageDrag:
+    """Freeze the opposite bounding feature and the grip frame for a drag."""
+
+    def __init__(self, context, basis, bounds, signs, region, rv, start):
+        self.region, self.rv = region, rv
+        self.grip = cage_grip_position(bounds, basis, signs)
+        self.pivot = object_cage_grip_pivot(bounds, basis, signs)
+        self.offset = basis.transposed() @ (self.grip - self.pivot)
+        self.axis = cage_grip_axes(signs, self.offset, bounds['half'])
+        if self.axis is None:
+            raise ValueError('Cage grip has a degenerate bounding extent')
+        if self.axis == 'UNIFORM' and not context.scene.normal_align_edit_lock_corners:
+            self.axis = 'XYZ'
+        self.link = self.axis == 'XY' and context.scene.normal_align_cage_link_xy
+        self.view_normal = (rv.view_rotation @ Vector((0,0,1))).normalized()
+        if self.axis == 'UNIFORM':
+            self.levers = [self.grip - self.pivot]
+        elif self.link:
+            self.levers = [basis @ Vector((self.offset.x, self.offset.y, 0))]
+        else:
+            self.levers = [basis.col['XYZ'.index(a)] * self.offset['XYZ'.index(a)] for a in self.axis]
+        screen = view3d_utils.location_3d_to_region_2d(region, rv, self.grip)
+        if screen is None:
+            raise ValueError('Cage grip is outside the view')
+        self.columns = []
+        for lever in self.levers:
+            tip = view3d_utils.location_3d_to_region_2d(region, rv, self.grip + lever)
+            self.columns.append(tip-screen if tip is not None else Vector((0,0)))
+        if len(self.columns) == 1 and self.columns[0].length < 2.0:
+            self.columns[0] = Vector((0,64))
+        self.start = start.copy()
+        self.ray_start = self.parameters(start)
+        self.last = (0.,) * len(self.columns)
+        self.rebase = None
+
+    def parameters(self, xy):
+        origin = view3d_utils.region_2d_to_origin_3d(self.region, self.rv, xy)
+        direction = view3d_utils.region_2d_to_vector_3d(self.region, self.rv, xy)
+        return cage_ray_parameters(self.grip, self.levers, origin, direction, self.view_normal)
+
+    def raw(self, xy):
+        if self.ray_start is not None:
+            params = self.parameters(xy)
+            if params is not None:
+                self.last = tuple(a-b for a,b in zip(params, self.ray_start))
+                return self.last
+            self.rebase = (xy.copy(), self.last)
+            self.ray_start = None
+            return self.last
+        start, base = self.rebase if self.rebase is not None else (self.start, (0.,)*len(self.columns))
+        self.last = tuple(a+b for a,b in zip(base, cage_screen_factors(xy-start, self.columns)))
+        return self.last
+
+    def linked_values(self, values):
+        return (values[0], values[0]) if self.link else tuple(values)
+
+
 class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
     bl_idname = 'mesh.normal_align_shape_transform'
     bl_label = 'Normal Align Rotate / Scale'
@@ -4118,10 +4267,11 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO', 'BLOCKING'}
 
     operation: EnumProperty(name='Transform', items=[('ROTATE','Rotate','Rotate around axis'),('SCALE','Scale','Scale along axis')], default='ROTATE', options={'SKIP_SAVE'})
-    axis: EnumProperty(name='Axis', items=[(a,a,'Gizmo '+a+' axis') for a in 'XYZ']+[('VIEW','View','View axis'),('UNIFORM','XYZ','Uniform scale')]+[(a,a,'Scale in the '+a+' plane') for a in ('XY','XZ','YZ')], default='X', options={'SKIP_SAVE'})
+    axis: EnumProperty(name='Axis', items=[(a,a,'Gizmo '+a+' axis') for a in 'XYZ']+[('VIEW','View','View axis'),('UNIFORM','XYZ','Uniform scale')]+[(a,a,'Scale in the '+a+' plane') for a in ('XY','XZ','YZ')]+[('XYZ','XYZ Free','Independent three-axis cage scale')], default='X', options={'SKIP_SAVE'})
     angle: FloatProperty(name='Angle', subtype='ANGLE', default=0.0, options={'SKIP_SAVE'})
     factor: FloatProperty(name='Scale', default=1.0, min=0.001, max=1000.0, options={'SKIP_SAVE'})
     factor_v: FloatProperty(name='Second Axis Scale', default=1.0, min=0.001, max=1000.0, options={'SKIP_SAVE'})
+    factor_w: FloatProperty(name='Third Axis Scale', default=1.0, min=0.001, max=1000.0, options={'SKIP_SAVE'})
     redo_ready: BoolProperty(default=False, options={'HIDDEN','SKIP_SAVE'})
     redo_linked: BoolProperty(default=False, options={'HIDDEN','SKIP_SAVE'})
     redo_signature: StringProperty(options={'HIDDEN','SKIP_SAVE'})
@@ -4147,7 +4297,7 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
             transform = Quaternion(self.direction(), self.angle).to_matrix().to_4x4()
         else:
             basis = Quaternion(self.redo_basis).normalized().to_matrix()
-            factors = shape_scale_factors(self.axis,self.factor,self.factor_v)
+            factors = shape_scale_factors(self.axis,self.factor,self.factor_v,self.factor_w)
             transform = (basis @ Matrix.Diagonal(Vector(factors)) @ basis.transposed()).to_4x4()
         return Matrix.Translation(pivot) @ transform @ Matrix.Translation(-pivot)
 
@@ -4175,7 +4325,7 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
 
     def invoke(self,c,e):
         self.redo_ready = False
-        self.angle,self.factor,self.factor_v = 0.0,1.0,1.0
+        self.angle,self.factor,self.factor_v,self.factor_w = 0.0,1.0,1.0,1.0
         self.area,self.region,self.rv = c.area,c.region,c.region_data
         if self.region is None or self.region.type != 'WINDOW' or self.rv is None: return {'CANCELLED'}
         try:
@@ -4195,27 +4345,19 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
             if self.pivot is None: return {'CANCELLED'}
             self.meshes = expand_linked_snapshots(selected) if self.redo_linked else selected
             self.is_cage_drag = self.operation == 'SCALE' and self.cage_grab
+            self.start = self.mouse(e)
+            self.cage_drag = None
             if self.is_cage_drag:
                 basis = Quaternion(self.redo_basis).to_matrix()
                 bounds = scale_cage_bounds(c, basis, selected, self.pivot, expanded=self.meshes)
                 if bounds is None: return {'CANCELLED'}
-                signs = tuple(int(v) for v in self.cage_signs)
-                self.grip = cage_grip_position(bounds, basis, signs)
-                self.grip_offset = basis.transposed() @ (self.grip-self.pivot)
-                axes = cage_grip_axes(signs, self.grip_offset, bounds['half'])
-                if axes is None: return {'CANCELLED'}
-                self.axis = axes
+                self.cage_drag = EditCageDrag(c, basis, bounds, self.cage_signs, self.region, self.rv, self.start)
+                self.pivot = self.cage_drag.pivot
+                self.grip = self.cage_drag.grip
+                self.grip_offset = self.cage_drag.offset
+                self.axis = self.cage_drag.axis
             self.planar_scale = self.operation == 'SCALE' and self.axis in {'XY','YZ','XZ'}
-            self.link_xy = self.is_cage_drag and self.axis == 'XY' and c.scene.normal_align_cage_link_xy
-            if self.link_xy:
-                linked_pivot = linked_xy_scale_pivot(c, self.pivot)
-                if linked_pivot is not None and (linked_pivot - self.pivot).length > 1e-9:
-                    self.pivot = linked_pivot
-                    self.grip_offset = basis.transposed() @ (self.grip - self.pivot)
-                    axes = cage_grip_axes(signs, self.grip_offset, bounds['half'])
-                    if axes is None:
-                        return {'CANCELLED'}
-                    self.axis = axes
+            self.link_xy = self.is_cage_drag and self.cage_drag.link
             if self.planar_scale and not self.is_cage_drag:
                 bounds = scale_cage_bounds(c, Quaternion(self.redo_basis).to_matrix(), selected, self.pivot, expanded=self.meshes)
                 if bounds is None: return {'CANCELLED'}
@@ -4236,37 +4378,7 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
                 radial = self.start-self.screen
                 self.screen_dir = radial.normalized() if radial.length > 2 else Vector((1,0))
             self.scale_denominator = max(abs((self.start-self.screen).dot(self.screen_dir)),20.0)
-            if self.is_cage_drag:
-                # A cage grip is on the actual bounds, not on a plane through
-                # the selection pivot. Signed lever arms keep negative-side
-                # grips scaling in the same outward/inward sense as positive.
-                basis = Quaternion(self.redo_basis).to_matrix()
-                screen_grip = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.grip)
-                if screen_grip is None: return {'CANCELLED'}
-                self.cage_columns = []
-                self.cage_plane_start = None
-                if self.axis == 'UNIFORM':
-                    self.cage_columns.append(screen_grip-self.screen)
-                elif self.link_xy:
-                    lever = basis @ Vector((self.grip_offset.x,self.grip_offset.y,0))
-                    tip = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.grip+lever)
-                    self.cage_columns.append(tip-screen_grip if tip is not None else Vector((0,0)))
-                else:
-                    for a in self.axis:
-                        i = 'XYZ'.index(a)
-                        tip = view3d_utils.location_3d_to_region_2d(self.region,self.rv,self.grip + basis.col[i]*self.grip_offset[i])
-                        self.cage_columns.append(tip-screen_grip if tip is not None else Vector((0,0)))
-                if self.planar_scale and not self.link_xy:
-                    i,j = ('XYZ'.index(a) for a in self.axis)
-                    self.scale_u,self.scale_v = basis.col[i].copy(),basis.col[j].copy()
-                    self.scale_n = self.scale_u.cross(self.scale_v).normalized()
-                    o,d = self.ray(self.start)
-                    if abs(d.dot(self.scale_n)) >= .12:
-                        self.cage_plane_start = ray_plane_hit(self.grip,self.scale_n,o,d)
-                self.cage_last_raw = (0.0,0.0) if self.planar_scale else (0.0,)
-                self.cage_fallback_start = self.start.copy()
-                self.cage_fallback_raw = self.cage_last_raw
-            elif self.planar_scale:
+            if self.planar_scale and not self.is_cage_drag:
                 basis = Quaternion(self.redo_basis).to_matrix()
                 i,j = ('XYZ'.index(a) for a in self.axis)
                 if min(self.half[i], self.half[j]) < 1e-8: return {'CANCELLED'}
@@ -4280,7 +4392,7 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
             self.last_vector = self.rotation_vector(self.start) if self.operation == 'ROTATE' else None
             self.rotate_fallback = self.last_vector is None
             self.raw_angle = 0.0
-            self.precision = TransformPrecision((0.0,0.0) if self.planar_scale else (0.0,))
+            self.precision = TransformPrecision((0.,)*len(self.cage_drag.levers) if self.is_cage_drag else ((0.,0.) if self.planar_scale else (0.,)))
             self.applied = False
             init_edit_preview(self,c)
             drag_timing('constrained transform startup', setup_started)
@@ -4314,25 +4426,7 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
         self.last_xy = xy
         if self.operation == 'SCALE':
             if self.is_cage_drag:
-                if self.cage_plane_start is not None:
-                    o,d = self.ray(xy)
-                    hit = ray_plane_hit(self.grip,self.scale_n,o,d) if abs(d.dot(self.scale_n)) >= .12 else None
-                    if hit is not None:
-                        delta = hit-self.cage_plane_start
-                        i,j = ('XYZ'.index(a) for a in self.axis)
-                        raw = (delta.dot(self.scale_u)/self.grip_offset[i], delta.dot(self.scale_v)/self.grip_offset[j])
-                    else:
-                        # Rebase once on the last valid result instead of
-                        # jumping when the view ray becomes nearly parallel.
-                        self.cage_plane_start = None
-                        self.cage_fallback_start = xy.copy()
-                        self.cage_fallback_raw = self.cage_last_raw
-                        raw = self.cage_last_raw
-                else:
-                    delta = cage_screen_factors(xy-self.cage_fallback_start,self.cage_columns)
-                    if self.link_xy: delta = (delta[0],delta[0])
-                    raw = tuple(a+b for a,b in zip(self.cage_fallback_raw,delta))
-                self.cage_last_raw = raw
+                raw = self.cage_drag.raw(xy)
             elif self.planar_scale:
                 o,d = self.ray(xy)
                 if abs(d.dot(self.scale_n)) < .10: return
@@ -4345,16 +4439,15 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
                 raw = ((xy-self.start).dot(self.screen_dir)/self.scale_denominator,)
             result = self.precision.update(raw, linked_increment(c.scene,e.ctrl), e.shift, 0.1, 0.01)
             if result is None: return
-            factor = max(0.001,min(1000.0,1.0+result[0]))
-            factor_v = max(0.001,min(1000.0,1.0+result[1])) if self.planar_scale else 1.0
+            values = tuple(max(.001,min(1000.,1.+v)) for v in result)
+            if self.is_cage_drag: values = self.cage_drag.linked_values(values)
             snapped = self.vertex_snap(c,e,xy) if self.is_cage_drag else None
             was_snapped = self.vertex_snap_active
             self.vertex_snap_active = snapped is not None
-            if snapped is not None:
-                factor = snapped[0]
-                factor_v = snapped[1] if self.planar_scale else 1.0
-            if abs(factor-self.factor)<1e-9 and abs(factor_v-self.factor_v)<1e-9 and was_snapped == self.vertex_snap_active: return
-            self.factor, self.factor_v = factor, factor_v
+            if snapped is not None: values = snapped
+            factors = tuple(values) + (1.,)*(3-len(values))
+            if all(abs(x-y)<1e-9 for x,y in zip(factors,(self.factor,self.factor_v,self.factor_w))) and was_snapped == self.vertex_snap_active: return
+            self.factor,self.factor_v,self.factor_w = factors
         else:
             v = None if self.rotate_fallback else self.rotation_vector(xy)
             if v is not None and self.last_vector is not None:
@@ -4371,12 +4464,13 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
         self.applied = True
         if not update_edit_preview(self, self.world_transform()):
             self.apply(self.meshes,regions=self.update_regions)
-        amount = ('%.2f°' % math.degrees(self.angle)) if self.operation == 'ROTATE' else ('%.4f / %.4f' % (self.factor,self.factor_v) if self.planar_scale else '%.4f' % self.factor)
+        amount = ('%.2f°' % math.degrees(self.angle)) if self.operation == 'ROTATE' else (' / '.join('%.4f'%v for v in (self.factor,self.factor_v,self.factor_w)[:3 if self.axis=='XYZ' else 2 if self.planar_scale else 1]))
         self.area.header_text_set('Normal Align | '+self.operation.title()+' '+(self.orientation_label+' ' if self.axis != 'VIEW' else '')+self.axis+' | '+amount+' | Release: confirm | Esc: cancel'+(' | '+{'VERTEX':'Vertex','EDGE':'Edge','EDGE_MIDPOINT':'Edge Center','FACE_CENTER':'Face Center'}[self.cage_snap_mode]+' snap' if self.vertex_snap_active else transform_modifier_hint(e)) + preview_hint(self))
         self.area.tag_redraw()
 
     def cleanup(self):
         clear_edit_preview(self)
+        self.cage_drag = None
         self.vertex_targets = self.edge_targets = self.local_surface = None
         try:
             self.area.header_text_set(None)
@@ -4396,7 +4490,7 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
             if e.type == 'MOUSEMOVE' or e.type in _TRANSFORM_MODIFIER_EVENTS: self.drag(c,e)
             elif (e.type == 'LEFTMOUSE' and e.value in {'RELEASE','CLICK'}) or (e.type in {'RET','NUMPAD_ENTER'} and e.value == 'PRESS'):
                 if e.type == 'LEFTMOUSE': self.drag(c,e)
-                if not self.applied or (abs(self.angle)<1e-9 and abs(self.factor-1)<1e-9 and abs(self.factor_v-1)<1e-9):
+                if not self.applied or (abs(self.angle)<1e-9 and abs(self.factor-1)<1e-9 and abs(self.factor_v-1)<1e-9 and abs(self.factor_w-1)<1e-9):
                     self.cancel(c); return {'CANCELLED'}
                 if not commit_edit_preview(self): finalize_live_shape(self.meshes, self.world_transform(), self.update_regions)
                 self.redo_ready = True
@@ -4429,9 +4523,10 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
         self.layout.label(text=self.operation.title()+' / '+self.axis)
         if self.operation == 'ROTATE':
             self.layout.prop(self,'angle')
-        elif self.axis in {'XY','XZ','YZ'}:
+        elif self.axis in {'XY','XZ','YZ','XYZ'}:
             self.layout.prop(self,'factor',text=self.axis[0]+' Scale')
             self.layout.prop(self,'factor_v',text=self.axis[1]+' Scale')
+            if self.axis=='XYZ': self.layout.prop(self,'factor_w',text='Z Scale')
         else:
             self.layout.prop(self,'factor')
 
@@ -6042,7 +6137,7 @@ class _NormalAlignGizmoMixin:
                     set_gizmo_basis(g,Matrix.Translation(cage_center))
                     continue
                 pos = cage_grip_position(bounds,rotation,part)
-                grip_pivot = origin if self.edit_mode else object_cage_grip_pivot(bounds,rotation,part)
+                grip_pivot = object_cage_grip_pivot(bounds,rotation,part)
                 offset = rotation.transposed() @ (pos-grip_pivot)
                 set_gizmo_hidden(g,cage_grip_axes(part,offset,half) is None)
                 rv = context.region_data
@@ -6129,7 +6224,8 @@ def draw_edit_alignment_settings(layout, scene):
         layout.prop(scene, 'normal_align_edit_scale_cage', text='Scale Cage')
         if scene.normal_align_edit_scale_cage:
             layout.prop(scene,'normal_align_cage_link_xy',text='Proportional XY')
-        layout.prop(scene, 'normal_align_edit_direct_grab' if linked_grab_scope(scene) else 'normal_align_component_direct_drag', text='Direct Grab')
+            layout.prop(scene,'normal_align_edit_lock_corners',text='Lock Corners')
+        layout.prop(scene, 'normal_align_edit_direct_grab', text='Direct Grab')
         layout.prop(scene, 'normal_align_edit_fast_preview', text='GPU Preview')
         layout.prop(scene, 'normal_align_edit_preview_style', text='Preview Style')
         if scene.normal_align_edit_preview_style == 'ADAPTIVE':
@@ -6161,12 +6257,12 @@ def draw_edit_alignment_settings(layout, scene):
     layout.prop(scene, 'normal_align_edit_grab', text='Grab Point')
     layout.prop(scene, 'normal_align_edit_vertex_grab', text='Vertex Grab')
     layout.prop(scene, 'normal_align_edit_scope', text='Move')
-    if scene.normal_align_edit_scope == 'SMART':
-        layout.prop(scene, 'normal_align_edit_direct_grab', text='Direct Grab')
+    layout.prop(scene, 'normal_align_edit_direct_grab', text='Direct Grab')
     layout.prop(scene, 'normal_align_edit_show_gizmo', text='Transform Gizmo')
     layout.prop(scene, 'normal_align_edit_scale_cage', text='Scale Cage')
     if scene.normal_align_edit_scale_cage:
         layout.prop(scene,'normal_align_cage_link_xy',text='Proportional XY')
+        layout.prop(scene,'normal_align_edit_lock_corners',text='Lock Corners')
     layout.prop(scene, 'normal_align_edit_local_search', text='Cursor-Local Search')
     layout.prop(scene, 'normal_align_normal_preview', text='GPU Preview in Normal Mode')
     if scene.normal_align_normal_preview:
@@ -6455,6 +6551,7 @@ class VIEW3D_WST_normal_align_edit(bpy.types.WorkSpaceTool):
             row.prop(scene,'normal_align_edit_scale_cage',text='Cage',toggle=True)
             if scene.normal_align_edit_scale_cage:
                 row.prop(scene,'normal_align_cage_link_xy',text='Link XY',toggle=True)
+                row.prop(scene,'normal_align_edit_lock_corners',text='Lock Corners',toggle=True)
             row.operator('mesh.normal_align_duplicate_connected',text='',icon='DUPLICATE')
             draw_slide_tools(layout, scene)
             if not scene.normal_align_transform_only:
@@ -6537,8 +6634,10 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_show_gizmo'))
     bpy.types.Scene.normal_align_edit_scale_cage=BoolProperty(name='Scale Cage', description='Show oriented bounds and two-axis scale grips around the affected mesh', default=False, update=redraw_edit_orientation)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_scale_cage'))
-    bpy.types.Scene.normal_align_cage_link_xy=BoolProperty(name='Proportional XY',description='XY cage edge grips scale X and Y together around the active selected face pivot when available, keeping Z unchanged in the active gizmo orientation',default=False,update=redraw_edit_orientation)
+    bpy.types.Scene.normal_align_cage_link_xy=BoolProperty(name='Proportional XY',description='XY cage edge grips scale X and Y together around the opposite cage edge, keeping Z unchanged',default=False,update=redraw_edit_orientation)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_cage_link_xy'))
+    bpy.types.Scene.normal_align_edit_lock_corners=BoolProperty(name='Lock Corners',description='Lock corner grips to uniform XYZ scaling; otherwise free-scale in the view plane with the opposite corner fixed',default=False,update=redraw_edit_orientation)
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_lock_corners'))
     bpy.types.Scene.normal_align_edit_gizmo_orientation=EnumProperty(name='Gizmo Orientation', items=EDIT_GIZMO_ORIENTATION_ITEMS, default='NORMAL', update=redraw_edit_orientation)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_gizmo_orientation'))
     bpy.types.Scene.normal_align_edit_alignment=EnumProperty(name='Edit Alignment', items=EDIT_ALIGNMENT_ITEMS, default='SURFACE')
@@ -6551,7 +6650,7 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_vertex_grab'))
     bpy.types.Scene.normal_align_edit_scope=EnumProperty(name='Move Scope',items=[('SMART','Smart Element Grab','Move all visible connected islands touched by the selected vertices, edges or faces'),('SELECTED','Selected Only','Move only selected vertices, even if this deforms connected unselected geometry')],default='SMART')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_scope'))
-    bpy.types.Scene.normal_align_edit_direct_grab=BoolProperty(name='Direct Grab',description='In Smart Element Grab, drag an element without selecting it first when the selection is empty; existing selections keep their normal drag behavior',default=True)
+    bpy.types.Scene.normal_align_edit_direct_grab=BoolProperty(name='Direct Grab',description='Drag any visible vertex, edge or face without preselection; dragging an already selected element retains the selection',default=True)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_direct_grab'))
     bpy.types.Scene.normal_align_edit_twist=FloatProperty(name='Twist',subtype='ANGLE',default=0)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_twist'))

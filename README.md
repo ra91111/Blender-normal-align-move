@@ -1,4 +1,4 @@
-# Normal Align 2.0.59
+# Normal Align 2.0.62
 
 **Move, snap and align geometry with a combined transform gizmo.**
 
@@ -6,11 +6,10 @@ Normal Align combines surface placement in Object Mode with connected-island and
 
 - Minimum Blender version: 4.5.0. Intended for Blender 4.5–5.3.
 - License: GPL-3.0-or-later; bundled toolbar icon and generator: CC0-1.0.
-- [Blender Extensions listing](https://extensions.blender.org/add-ons/normal-align/)
 
 ## Installation
 
-In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.59.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
+In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.62.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
 
 Open the 3D Viewport toolbar (`T`) and activate **Normal Align**, located near the Transform tool.
 
@@ -36,7 +35,7 @@ The Object Mode **Gizmo** toggle hides the Normal Align arrows, plane handles an
 
 **Grab → Face**: drag the mounting face of the selected object to a target surface. The source face center is the contact anchor and its geometric normal is opposed to the target normal by default. The face anchor remains independent of the origin in every alignment preset; the white center ring uses the remembered face in Combined mode (otherwise the origin). Face-specific alignment and offset settings are remembered separately and start with flush-contact defaults. Target Face gives geometric face-to-face contact on planar surfaces. The object origin stays fixed relative to the mesh. The remembered face frame is stored per object in local coordinates; grab the face again after mesh topology or geometry edits.
 
-**Direct Grab** (enabled by default in Object Mode Settings): start a left-mouse drag on a visible selectable mesh without selecting it first. Normal Align uses the original press to select the source, then applies the existing Grab mode (Face and Auto Vertex Grab work together). A normal click still selects or updates the active face pivot. Escape restores the original selection and transform. Disable Direct Grab to require a selected active source. Gizmo drags and Edit Mode are unchanged.
+**Direct Grab** (enabled by default in Object Mode Settings): start a left-mouse drag on a visible selectable mesh without selecting it first. Normal Align uses the original press to select the source, then applies the existing Grab mode (Face and Auto Vertex Grab work together). A normal click still selects or updates the active face pivot. Escape restores the original selection and transform. Disable Direct Grab to require a selected active source. Gizmo drags are unchanged. Edit Mode has its own Direct Grab setting.
 
 **Auto Vertex Grab** (enabled by default in Object Mode Settings): with Grab: Face, a vertex within 14 UI-scaled pixels of the original mouse press takes priority over face-center contact. The geometric normal and heading of the supporting hit face are retained, and the vertex becomes the remembered contact pivot. Away from vertices, face-center grabbing is unchanged. Disable the option for face-center-only placement. This does not enable target vertex snapping or alter Edit Mode.
 
@@ -72,9 +71,15 @@ Select vertices, edges or faces and activate Normal Align. Use the Move dropdown
 | White center ring | Free move or surface alignment |
 | Scale Cage | One-axis face, two-axis edge and free corner scaling; optional uniform corner lock and linked XY |
 
-### Proportional XY cage scaling
+### Edit Mode Direct Grab
 
-Enable **Cage**, then **Link XY** in the Edit Mode tool header (also available as **Proportional XY** in Settings). Drag an XY edge grip (on an edge parallel to the gizmo Z axis) to apply the same scale factor to both X and Y while keeping Z unchanged. The axes follow the current gizmo orientation; the proportional scaling pivot is the active selected face center when available. This option is off by default and leaves the other cage grips unchanged. Linked geometry snapping projects the target onto the allowed proportional scale path; exact contact is only possible when the target lies on that path.
+Enabled by default in Settings for both regular and Fast Transform. Drag a visible vertex, edge or face using the active Blender mesh selection mode, without preselecting it. Picking uses the original mouse press. Dragging already-selected geometry retains the selection; dragging unselected geometry replaces it. Smart Element Grab moves the touched connected island; Selected Only moves selected components. Escape restores the previous selection and transform. Ordinary click selection and gizmo drags are unchanged. Turn off Vertex/Edge Slide before direct placement. Fast Component preview safety restrictions still apply.
+
+### Edit Mode cage scaling
+
+Enable **Cage** in the Edit Mode header. Face-center handles scale only the dragged side along one cage axis; edge handles scale along two axes; corners drag freely in the view plane with independent XYZ factors. Each grip anchors its opposite bounding feature. Enable **Lock Corners** to restore uniform corner scaling. **Link XY** applies the same factor to X and Y on XY edge grips, with Z unchanged and the opposite edge fixed. Both toggles are off by default and independent from Object Mode. Regular gizmo scale controls retain the selection pivot.
+
+The cage uses the displayed orientation and the current Move scope, with the same 3D constraint solver for regular and Fast Component transforms. Geometry snapping, precision and supported increment controls remain available. Linked geometry snapping projects the target onto the allowed proportional scale path. F9 exposes the independent axis factors after scaling. Unsupported Fast Cage operations report a warning rather than falling back to native resize with a different pivot; disable Fast Transform to use the regular cage where appropriate. Free corner dragging uses two screen coordinates resolved into three cage-axis factors, not three independently controllable mouse dimensions.
 
 ### Surface contact
 

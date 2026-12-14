@@ -1,11 +1,25 @@
 schema_version = "1.0.0"
 id = "normal_align"
-version = "2.0.59"
+version = "2.0.62"
 name = "Normal Align"
 tagline = "Surface alignment and fast GPU-preview mesh transforms"
 maintainer = "Normal Align Contributors"
 type = "add-on"
 blender_version_min = "4.5.0"
 license = ["SPDX:GPL-3.0-or-later"]
-website = "https://extensions.blender.org/add-ons/normal-align/"
 tags = ["Mesh", "Object"]
+
+[build]
+paths_exclude_pattern = [
+  "__pycache__/",
+  ".git/",
+  "*.zip",
+  "*.pyc",
+  "*.pyo",
+  "/.gitattributes",
+  "/.gitignore",
+  "/RELEASE_NOTES.md",
+  "/TEST_CHECKLIST.md",
+  ".DS_Store",
+  "Thumbs.db",
+]

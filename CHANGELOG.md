@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.0.62 — Direct Grab cleanup
+
+- Avoid an unnecessary initial selection scan on Fast Transform Direct Grab startup.
+- Remove the obsolete Fast Component Direct Drag scene property; the shared Edit Mode Direct Grab setting remains authoritative.
+- Add explicit build exclusions for development metadata, generated archives and Python caches.
+- Omit the unverified optional website URL until a confirmed project link is available.
+- Preserve native selection picking, restoration, F9 redo, cage scaling and Object Mode behavior.
+
+Static checks only. Interactive Blender testing and official extension validation remain outstanding.
+
+
+## 2.0.61 — Edit Mode Direct Grab
+
+- Pick a vertex, edge or face at the original drag press, even if other geometry is selected.
+- Share Direct Grab across regular and Fast Transform paths, including Smart Element Grab and Selected Only.
+- Preserve multi-selection when dragging an already-selected element; select a new source when dragging unselected geometry.
+- Restore selection and selection history on cancellation or a missed pick; reconstruct the correct direct source for F9 redo.
+- Keep normal selection clicks, gizmo controls, cage scaling and Object Mode unchanged. Fast Component preview restrictions remain.
+
+## 2.0.60 — Unified Edit Mode Cage Scaling
+
+- Match Object Mode cage behavior in Edit Mode: face grips scale one axis, edge grips two axes, and corners free-scale by default.
+- Anchor the opposite cage plane, edge or corner throughout each drag. Link XY now anchors the opposite edge and keeps Z unchanged.
+- Add independent Edit Mode Lock Corners (off by default) to restore proportional XYZ scaling.
+- Use the existing Object Mode 3D ray constraint math, including a projected fallback, in both regular and Fast Component cage transforms.
+- Carry the third scale factor through preview, commit, cancellation checks, and F9 redo. Regular gizmo scaling retains the selection pivot.
+- Unsupported Fast Cage operations report a warning instead of silently resizing around the native pivot; switch off Fast Transform for the regular cage where appropriate.
+
 ## 2.0.59 — Object Mode Direct Grab
 
 - Add Direct Grab in Object Mode Settings, enabled by default.
