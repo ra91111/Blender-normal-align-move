@@ -18,7 +18,7 @@ from bpy.props import EnumProperty, FloatVectorProperty, BoolProperty, IntProper
 from .performance import evaluated_ray_candidate, ray_intersects_bounds
 from . import EDIT_ALIGNMENT_ITEMS, AXIS_ITEMS as ALIGN_AXIS_ITEMS, UP_AXIS_ITEMS, WORLD_AXIS_ITEMS
 
-VERSION = '2.0.62'
+VERSION = '2.0.63'
 _active = {}
 _shader = None
 _slide_shader = None

@@ -1,9 +1,8 @@
-# Normal Align 2.0.62 — Direct Grab cleanup
+# Normal Align 2.0.63 — Consistent installation defaults
 
-- Avoid an unnecessary initial selection scan on Fast Transform Direct Grab startup.
-- Remove the obsolete Fast Component Direct Drag scene property; the shared Edit Mode Direct Grab setting remains authoritative.
-- Add explicit build exclusions for development metadata, generated archives and Python caches.
-- Omit the unverified optional website URL until a confirmed project link is available.
-- Preserve native selection picking, restoration, F9 redo, cage scaling and Object Mode behavior.
+- Default to Surface + Face Edges alignment in Object and Edit Mode, including general Object Mode placement and Fast Transform.
+- Enable Align Surface Heading and Oppose Normals by default in both modes.
+- Set independent Object and Edit Mode gizmo size defaults to 100% and thickness to 1.0, including fallback values.
+- Keep all other transformation behavior and explicitly saved settings unchanged.
 
-Static checks only. Interactive Blender testing and official extension validation remain outstanding.
+Static default-value, syntax and archive checks only. Live Blender testing remains outstanding.

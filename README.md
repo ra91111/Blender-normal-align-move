@@ -1,4 +1,4 @@
-# Normal Align 2.0.62
+# Normal Align 2.0.63
 
 **Move, snap and align geometry with a combined transform gizmo.**
 
@@ -9,13 +9,13 @@ Normal Align combines surface placement in Object Mode with connected-island and
 
 ## Installation
 
-In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.62.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
+In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.63.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
 
 Open the 3D Viewport toolbar (`T`) and activate **Normal Align**, located near the Transform tool.
 
 ## Gizmo appearance
 
-Object Mode and Edit Mode have independent **Gizmo Size** and **Gizmo Thickness** sliders in the Normal Align Settings popover and add-on preferences. Thickness ranges from 1 to 6 (default 2); it adjusts the rotation rings, center ring, cage outline and move arrow shafts without changing the gizmo size, handle positions or transform pivot. Filled scale and plane handles retain their existing sizes. Preferences are saved independently of the scene.
+Object Mode and Edit Mode have independent **Gizmo Size** and **Gizmo Thickness** sliders in the Normal Align Settings popover and add-on preferences. Thickness ranges from 1 to 6 (default 1.0 in both modes); it adjusts the rotation rings, center ring, cage outline and move arrow shafts without changing the gizmo size, handle positions or transform pivot. Filled scale and plane handles retain their existing sizes. Preferences are saved independently of the scene.
 
 ## Shared alignment settings
 
@@ -27,7 +27,7 @@ The Grab and Target tool-header dropdowns use compact widths; the Settings popov
 
 **X — Flip Axis 180°:** during surface placement, flip the object and move its actual opposite mesh support onto the target plane. The correction follows the target normal and respects Surface Offset. Press X again to return to the original grab contact. The grabbed-face frame remains stored, the object origin is not edited, and F9 Flip Axis uses the same correction. The evaluated mesh vertices determine the contact plane, avoiding the extra gap from a projected bounding box. Invalid or empty evaluated geometry falls back to the bounding box. Edit Mode flip behavior is unchanged.
 
-New scenes default to Gizmo and Combined enabled, Grab: Face, Target: Face, Auto / Face orientation, Surface + Face Edges alignment, Align Surface Heading and Oppose Normals enabled, zero offsets and rotations, and Cage and Transform Only disabled. Object Mode gizmo size defaults to 65%, independently of Edit Mode. The Pivot Up header control is hidden in Face grab mode; relevant axis options remain in Settings. The Snap button reflects Blender’s own scene magnet setting, which is not overwritten. Existing saved scene settings are preserved.
+New scenes default to Gizmo and Combined enabled, Grab: Face, Target: Face, Auto / Face orientation, Surface + Face Edges alignment, Align Surface Heading and Oppose Normals enabled, zero offsets and rotations, and Cage and Transform Only disabled. Gizmo size defaults to 100% and thickness to 1.0 in both modes, with independent preferences. Surface + Face Edges, Align Surface Heading and Oppose Normals are also the defaults for Edit Mode and general Object Mode alignment. Existing explicitly saved preferences remain unchanged. The Pivot Up header control is hidden in Face grab mode; relevant axis options remain in Settings. The Snap button reflects Blender’s own scene magnet setting, which is not overwritten. Existing saved scene settings are preserved.
 
 Drag the white center ring to place the active object by its existing origin, or drag the mesh using the chosen source grab mode. Hover over the target surface, release to confirm, or press Esc to cancel. The colored arrows and plane squares use constrained movement along the displayed axes in Combined mode; the Move-only layout uses Blender’s native Move. The tool does not rewrite the object's origin or mesh geometry. The separate Native Move preset sets Blender's snapping and orientation options; requires confirmation when invoked from the UI; these settings remain changed until adjusted again. Custom handles are exclusive to the active Normal Align toolbar tool. Invoking the operator from search while another tool is active does not add a second transform overlay.
 

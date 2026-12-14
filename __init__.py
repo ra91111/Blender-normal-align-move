@@ -18,7 +18,7 @@ from bpy.props import EnumProperty, FloatProperty, BoolProperty, FloatVectorProp
 
 from .performance import DisplayCache, RepeatSnapCache, evaluated_ray_candidate, ray_intersects_bounds
 
-ADDON_VERSION = "2.0.62"
+ADDON_VERSION = "2.0.63"
 
 
 def hide_source_for_preview(context):
@@ -420,14 +420,14 @@ def normal_align_preferences(context):
 def gizmo_size_factor(context):
     prefs = normal_align_preferences(context)
     if context.mode == 'OBJECT':
-        return getattr(prefs, 'object_gizmo_size', 65) / 100.0
+        return getattr(prefs, 'object_gizmo_size', 100) / 100.0
     return getattr(prefs, 'gizmo_size', 100) / 100.0
 
 
 def gizmo_thickness(context):
     prefs = normal_align_preferences(context)
     prop = 'object_gizmo_thickness' if context.mode == 'OBJECT' else 'gizmo_thickness'
-    return float(getattr(prefs, prop, 2.0))
+    return float(getattr(prefs, prop, 1.0))
 
 
 def draw_gizmo_size(layout, context):
@@ -549,7 +549,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
     pitch: FloatProperty(name='Up / Down', subtype='ANGLE', default=0)
     yaw: FloatProperty(name='Left / Right', subtype='ANGLE', default=0)
     axis_flip: BoolProperty(name='Flip Axis 180°', default=False)
-    alignment: EnumProperty(name='Alignment', items=[('PIVOT','Pivot + Grabbed Face','Snap the existing origin and align the grabbed face outward to the target normal'),('SURFACE','Surface + Face Edges','Align picked normals and actual face edges without editing pivots'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Rotate whole object to match target local axes; picked normals may not match') ], default='PIVOT')
+    alignment: EnumProperty(name='Alignment', items=[('PIVOT','Pivot + Grabbed Face','Snap the existing origin and align the grabbed face outward to the target normal'),('SURFACE','Surface + Face Edges','Align picked normals and actual face edges without editing pivots'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Rotate whole object to match target local axes; picked normals may not match') ], default='SURFACE')
     normal_axis: EnumProperty(name='Source Normal Axis', items=AXIS_ITEMS, default='AUTO')
     up_axis: EnumProperty(name='Up Axis', items=UP_AXIS_ITEMS, default='+Z')
     world_axis: EnumProperty(name='World Heading Axis', items=WORLD_AXIS_ITEMS, default='+X')
@@ -6418,7 +6418,7 @@ class NORMALALIGN_Preferences(bpy.types.AddonPreferences):
     object_gizmo_size: IntProperty(
         name='Object Mode Gizmo Size',
         description='Resize Normal Align Object Mode transform handles independently of Edit Mode',
-        default=65,
+        default=100,
         min=25,
         max=250,
         subtype='PERCENTAGE',
@@ -6428,14 +6428,14 @@ class NORMALALIGN_Preferences(bpy.types.AddonPreferences):
     gizmo_thickness: FloatProperty(
         name='Edit Mode Gizmo Thickness',
         description='Line thickness of Normal Align Edit Mode rings, cage and move shafts',
-        default=2.0, min=1.0, max=6.0, precision=1,
+        default=1.0, min=1.0, max=6.0, precision=1,
         update=redraw_gizmo_viewports,
     )
 
     object_gizmo_thickness: FloatProperty(
         name='Object Mode Gizmo Thickness',
         description='Line thickness of Normal Align Object Mode rings, cage and move shafts',
-        default=2.0, min=1.0, max=6.0, precision=1,
+        default=1.0, min=1.0, max=6.0, precision=1,
         update=redraw_gizmo_viewports,
     )
 
@@ -6676,7 +6676,7 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_auto_vertex_grab'))
     bpy.types.Scene.normal_align_v178_mode=EnumProperty(name='Normal Mode',items=TARGET_ITEMS,default='FACE')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_mode'))
-    bpy.types.Scene.normal_align_v112_alignment=EnumProperty(name='Alignment',items=[('PIVOT','Pivot + Grabbed Face','Snap the existing origin and align the grabbed face outward to the target normal'),('SURFACE','Surface + Face Edges','Align normals and actual face edges'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Match existing target axes by rotating the whole object') ],default='PIVOT')
+    bpy.types.Scene.normal_align_v112_alignment=EnumProperty(name='Alignment',items=[('PIVOT','Pivot + Grabbed Face','Snap the existing origin and align the grabbed face outward to the target normal'),('SURFACE','Surface + Face Edges','Align normals and actual face edges'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Match existing target axes by rotating the whole object') ],default='SURFACE')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v112_alignment'))
     bpy.types.Scene.normal_align_v180_up_axis=EnumProperty(name='Up Axis',items=UP_AXIS_ITEMS,default='+Z')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v180_up_axis'))
@@ -6686,7 +6686,7 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_axis'))
     bpy.types.Scene.normal_align_v178_heading=BoolProperty(name='Align Surface Heading',default=True)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_heading'))
-    bpy.types.Scene.normal_align_v178_flip=BoolProperty(name='Oppose Normals',default=False)
+    bpy.types.Scene.normal_align_v178_flip=BoolProperty(name='Oppose Normals',default=True)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_flip'))
     bpy.types.Scene.normal_align_v178_pitch=FloatProperty(name='Up / Down',subtype='ANGLE',default=0)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_pitch'))
