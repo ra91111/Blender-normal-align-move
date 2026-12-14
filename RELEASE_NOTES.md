@@ -1,7 +1,8 @@
-# Normal Align 2.0.64 — Simplified combined gizmo
+## 2.0.67 — Custom normal scaling support
 
-- Removed the outer white view-axis rotation ring in Object and Edit Mode, including Fast Transform.
-- Preserved XYZ rotation, center-ring movement and surface alignment, scale handles and cage.
-- Kept the existing gizmo size and thickness defaults.
-
-Static syntax and archive checks passed. Live Blender testing remains outstanding.
+- Allow exact face-oriented Object Mode scaling on meshes with custom normals.
+- Transform saved corner normals by the inverse transpose of the mesh residual, without accumulating normal drift during dragging.
+- Permit Weighted Normal and Normal Edit modifiers; retain safeguards for other enabled modifiers, shape keys and children.
+- Identify the specific blocker in scale warnings.
+- Keep existing face orientation, cage anchors and cancellation behavior.
+- Static syntax and mathematical checks only; live Blender testing outstanding.

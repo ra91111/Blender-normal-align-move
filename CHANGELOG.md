@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.0.67 — Custom normal scaling support
+
+- Allow exact face-oriented Object Mode scaling on meshes with custom normals.
+- Transform saved corner normals by the inverse transpose of the mesh residual, without accumulating normal drift during dragging.
+- Permit Weighted Normal and Normal Edit modifiers; retain safeguards for other enabled modifiers, shape keys and children.
+- Identify the specific blocker in scale warnings.
+- Keep existing face orientation, cage anchors and cancellation behavior.
+- Static syntax and mathematical checks only; live Blender testing outstanding.
+
+## 2.0.66 — Toolbar registration recovery
+
+- Recover stale Normal Align toolbar entries from the same module before registration in Object and Edit Mode.
+- Capture actual registered tool classes and draw-handler tokens for cleanup.
+- Reject conflicting toolbar registrations from other modules; disable duplicate installations and restart Blender.
+- No transform or default setting changes. Static and simulated lifecycle tests only.
+
+## 2.0.65 — Preferences cleanup
+
+- Remove Profile Edit Mode Navigation from add-on preferences and disable its diagnostic output in public builds.
+- Preserve cache invalidation, undo/redo handling and existing transform behavior.
+
 ## 2.0.64 — Simplified combined gizmo
 
 - Remove the outer white view-axis rotation handle in Object and Edit Mode, including Fast Transform.

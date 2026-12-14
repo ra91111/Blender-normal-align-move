@@ -18,7 +18,9 @@ from bpy.props import EnumProperty, FloatProperty, BoolProperty, FloatVectorProp
 
 from .performance import DisplayCache, RepeatSnapCache, evaluated_ray_candidate, ray_intersects_bounds
 
-ADDON_VERSION = "2.0.64"
+ADDON_VERSION = "2.0.67"
+# Developer-only navigation diagnostics, disabled in public builds.
+_PROFILE_IDLE = False
 
 
 def hide_source_for_preview(context):
@@ -1124,8 +1126,7 @@ def profile_history_pre(*_args):
     _post_commit_timing.clear()
     _repeat_snap.clear('undo/redo started')
     invalidate_display_on_history()
-    _history_started = (perf_counter() if getattr(normal_align_preferences(bpy.context),
-                                                  'profile_idle', False) else None)
+    _history_started = (perf_counter() if _PROFILE_IDLE else None)
 
 
 @bpy.app.handlers.persistent
@@ -1151,7 +1152,7 @@ def report_history_draw(context):
     if started is None:
         return
     _history_draw_pending = None
-    if getattr(normal_align_preferences(context), 'profile_idle', False):
+    if _PROFILE_IDLE:
         print('[Normal Align undo/redo] post history to first gizmo draw: %.3f ms' %
               ((perf_counter()-started)*1000))
 
@@ -1180,8 +1181,7 @@ def display_cache_key(context, live_meshes):
             scene.normal_align_edit_scale_cage, scene.normal_align_slide_mode, tuple(objects))
 
 def profile_idle_call(label, fn, context, *args):
-    prefs = normal_align_preferences(context)
-    if not getattr(prefs, 'profile_idle', False) or context.mode != 'EDIT_MESH':
+    if not _PROFILE_IDLE or context.mode != 'EDIT_MESH':
         return fn(context, *args)
     start = perf_counter()
     try:
@@ -1198,7 +1198,7 @@ def profile_idle_call(label, fn, context, *args):
 
 
 def drag_timing(label, start):
-    if getattr(normal_align_preferences(bpy.context), 'profile_idle', False):
+    if _PROFILE_IDLE:
         print('[Normal Align drag] %s: %.3f ms' % (label,(perf_counter()-start)*1000))
 
 
@@ -1212,7 +1212,7 @@ def release_transform_snapshots(owner):
 def mark_post_commit(context):
     # Also invalidate immediately, before Blender delivers the depsgraph update.
     invalidate_display_on_history()
-    if getattr(normal_align_preferences(context), 'profile_idle', False) and context.area and context.region:
+    if _PROFILE_IDLE and context.area and context.region:
         _post_commit_timing[preview_key(context.area,context.region)] = perf_counter()
         # Avoid accumulating stale regions if the layout changes.
         if len(_post_commit_timing)>16:
@@ -1222,7 +1222,7 @@ def mark_post_commit(context):
 def report_post_commit(context):
     if context.area is None or context.region is None: return
     start = _post_commit_timing.pop(preview_key(context.area,context.region),None)
-    if start is not None and getattr(normal_align_preferences(context), 'profile_idle',False):
+    if start is not None and _PROFILE_IDLE:
         print('[Normal Align drag] finish to next gizmo draw: %.3f ms' % ((perf_counter()-start)*1000))
 
 
@@ -1306,7 +1306,7 @@ def visible_selected_vertices(ob, bm, cache=None):
         if cache is not None:
             start = perf_counter()
         result = [v for v in bm.verts if v.select and not v.hide]
-        if cache is not None and getattr(normal_align_preferences(bpy.context), 'profile_idle', False):
+        if cache is not None and _PROFILE_IDLE:
             print('[Normal Align idle] selection scan: %.3f ms; native=%d visible=%d mesh=%d' %
                   ((perf_counter()-start)*1000, count, len(result), len(bm.verts)))
     if cache is not None:
@@ -3753,9 +3753,9 @@ class LocalEditSurface:
                 self.reused_trees.add(key)
                 drag_timing('stationary BVH cache hit', started)
                 return tree
-            if getattr(normal_align_preferences(bpy.context), 'profile_idle', False):
+            if _PROFILE_IDLE:
                 print('[Normal Align drag] stationary BVH cache miss: ' + _repeat_snap.last_miss_reason)
-        elif token is not None and force and getattr(normal_align_preferences(bpy.context), 'profile_idle', False):
+        elif token is not None and force and _PROFILE_IDLE:
             print('[Normal Align drag] stationary BVH rebuild: ray intersects previous source geometry')
         started = perf_counter()
         bm.faces.index_update()
@@ -5270,6 +5270,36 @@ def transform_face_anchor(stored, residual):
     return list(point) + list(normal) + list(tangent)
 
 
+def capture_scale_corner_normals(mesh):
+    """Snapshot decoded corner normals before any mesh deformation."""
+    if not mesh.has_custom_normals:
+        return None
+    normals = tuple(tuple(n.vector) for n in mesh.corner_normals)
+    if len(normals) != len(mesh.loops):
+        raise ValueError('Cannot read all custom corner normals; mesh left unchanged')
+    return normals
+
+
+def transform_scale_corner_normals(normals, residual):
+    """Normals are covectors: transform from the original mesh, not last frame."""
+    normal_matrix = residual.inverted().transposed()
+    return [tuple((normal_matrix @ Vector(n)).normalized()) for n in normals]
+
+
+def exact_scale_block_reason(obj, mesh):
+    if mesh.shape_keys is not None:
+        return 'shape keys'
+    if obj.children:
+        return 'child objects'
+    # Normal-only modifiers can recompute shading without changing positions.
+    modifiers = [m.name for m in obj.modifiers
+                 if (m.show_viewport or m.show_render)
+                 and m.type not in {'WEIGHTED_NORMAL', 'NORMAL_EDIT'}]
+    if modifiers:
+        return 'geometry or other modifiers: ' + ', '.join(modifiers)
+    return None
+
+
 class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
     bl_idname = 'object.normal_align_cage_scale'
     bl_label = 'Normal Align Object Scale'
@@ -5398,9 +5428,10 @@ class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
                 coords = np.empty(len(source.vertices)*3, dtype=np.float32)
                 source.vertices.foreach_get('co', coords)
                 coords = coords.reshape((-1,3))
+            normals = capture_scale_corner_normals(source)
             state = {'original': source, 'copy': source.copy(), 'residual': Matrix.Identity(3),
                      'anchor': list(anchor) if anchor is not None else None, 'flipped': copy_opposite_pivot(ob),
-                     'coords': coords, 'active': False}
+                     'coords': coords, 'normals': normals, 'active': False}
             self.mesh_states[ob.name] = state
         mesh = state['copy']
         # Always solve from the drag-start geometry; incremental transforms
@@ -5412,6 +5443,9 @@ class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
             coords = (state['coords'] @ mat.T).astype(np.float32).reshape(-1)
             mesh.vertices.foreach_set('co', coords)
         mesh.update()
+        if state['normals'] is not None:
+            mesh.normals_split_custom_set(transform_scale_corner_normals(state['normals'], residual))
+            mesh.update()
         if not state['active']:
             ob.data = mesh
             state['active'] = True
@@ -5497,10 +5531,10 @@ class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
                 if residual is not None:
                     state = self.mesh_states.get(ob.name)
                     source = state['original'] if state is not None else ob.data
-                    if (source.shape_keys is not None or any(m.show_viewport for m in ob.modifiers)
-                            or ob.children or source.has_custom_normals):
+                    reason = exact_scale_block_reason(ob, source)
+                    if reason is not None:
                         self.blocked = True
-                        self.block_reason = 'Exact oblique face scale needs a plain mesh without children, shape keys, custom normals or active modifiers; use Link XY, Local or Edit Mode'
+                        self.block_reason = 'Exact face scale blocked on '+ob.name+': '+reason+'; use Local, compatible Link XY or Edit Mode'
                         self.area.header_text_set('Normal Align | '+self.block_reason)
                         return
                     mesh_deformed = True
@@ -6444,8 +6478,6 @@ class NORMALALIGN_Preferences(bpy.types.AddonPreferences):
         update=lambda self, context: _repeat_snap.clear(),
     )
 
-    profile_idle: BoolProperty(name='Profile Edit Mode Navigation', description='Print average and peak gizmo preparation and picking times to the system console while navigating; no background tasks', default=False)
-
     def draw(self, context):
         self.layout.label(text='Normal Align v' + ADDON_VERSION)
         self.layout.prop(self, 'show_sidebar_panel')
@@ -6453,7 +6485,6 @@ class NORMALALIGN_Preferences(bpy.types.AddonPreferences):
         self.layout.prop(self, 'object_gizmo_thickness', slider=True)
         self.layout.prop(self, 'gizmo_size', text='Edit Mode Gizmo Size', slider=True)
         self.layout.prop(self, 'gizmo_thickness', slider=True)
-        self.layout.prop(self, 'profile_idle')
         self.layout.prop(self, 'repeat_snap_cache')
 
 
@@ -6562,6 +6593,45 @@ class VIEW3D_WST_normal_align_edit(bpy.types.WorkSpaceTool):
 
 classes=(slide.MESH_OT_normal_align_slide_mode,slide.MESH_OT_normal_align_slide,OBJECT_OT_normal_align,OBJECT_OT_normal_align_native,OBJECT_OT_normal_align_face_anchor,OBJECT_OT_normal_align_flip_pivot,OBJECT_OT_normal_align_handle_transform,OBJECT_OT_normal_align_rotate,OBJECT_OT_normal_align_cage_scale,MESH_OT_normal_align_edit,MESH_OT_normal_align_axis_move,MESH_OT_normal_align_plane_move,MESH_OT_normal_align_shape_transform,MESH_OT_normal_align_duplicate_connected,VIEW3D_GT_normal_align_handle,VIEW3D_GT_normal_align_edit_handle,VIEW3D_GGT_normal_align_move,VIEW3D_GGT_normal_align_edit,VIEW3D_PT_normal_align_edit_settings,VIEW3D_PT_normal_align_object_settings,NORMALALIGN_Preferences)
 _registration_cleanup = []
+
+def registered_workspace_tool(tool_cls):
+    """Find our exact toolbar ID in its own space and mode."""
+    from bl_ui.space_toolsystem_common import ToolSelectPanelHelper
+    panel = ToolSelectPanelHelper._tool_class_from_space_type(tool_cls.bl_space_type)
+    if panel is None:
+        return None
+    tools = panel._tools.get(tool_cls.bl_context_mode, ())
+    return next((item for item in panel._tools_flatten(tools)
+                 if getattr(item, 'idname', None) == tool_cls.bl_idname), None)
+
+
+def register_workspace_tool(tool_cls):
+    # Reloads can leave a ToolDef referring to an older Python class. Blender's
+    # unregister_tool expects that exact definition, not the replacement class.
+    stale = registered_workspace_tool(tool_cls)
+    if stale is not None:
+        owner = getattr(getattr(stale, 'draw_settings', None), '__module__', '')
+        if owner != __name__:
+            # Never steal a toolbar entry from a separately enabled add-on.
+            raise RuntimeError('Normal Align toolbar already registered by another module: '
+                               + (owner or 'unknown') + '. Disable duplicate installations and restart Blender.')
+        from types import SimpleNamespace
+        old_tool = SimpleNamespace(bl_space_type=tool_cls.bl_space_type,
+                                   bl_context_mode=tool_cls.bl_context_mode,
+                                   _bl_tool=stale)
+        bpy.utils.unregister_tool(old_tool)
+        if registered_workspace_tool(tool_cls) is not None:
+            raise RuntimeError('Normal Align could not remove a stale toolbar entry; restart Blender.')
+    bpy.utils.register_tool(tool_cls, after={'builtin.transform'}, separator=False, group=False)
+
+
+def unregister_workspace_tool(tool_cls):
+    # Use the actual registered class captured by the cleanup callback. Do not
+    # unregister a replacement tool installed by another registration cycle.
+    definition = getattr(tool_cls, '_bl_tool', None)
+    if definition is not None and registered_workspace_tool(tool_cls) is definition:
+        bpy.utils.unregister_tool(tool_cls)
+
 
 def rollback_registration():
     global _preview_overlay
@@ -6721,12 +6791,11 @@ def _register_impl():
         tool.bl_icon = 'ops.transform.transform'
         print('Normal Align: custom icon failed to load; using fallback')
     VIEW3D_WST_normal_align_edit.bl_icon = tool.bl_icon
-    bpy.utils.register_tool(tool, after={'builtin.transform'}, separator=False, group=False)
-    _registration_cleanup.append(lambda: bpy.utils.unregister_tool(VIEW3D_WST_normal_align))
-    bpy.utils.register_tool(VIEW3D_WST_normal_align_edit, after={'builtin.transform'}, separator=False, group=False)
-    _registration_cleanup.append(lambda: bpy.utils.unregister_tool(VIEW3D_WST_normal_align_edit))
+    for tool_cls in (tool, VIEW3D_WST_normal_align_edit):
+        register_workspace_tool(tool_cls)
+        _registration_cleanup.append(lambda cls=tool_cls: unregister_workspace_tool(cls))
     _preview_overlay = bpy.types.SpaceView3D.draw_handler_add(draw_edit_preview, (), 'WINDOW', 'POST_VIEW')
-    _registration_cleanup.append(lambda: bpy.types.SpaceView3D.draw_handler_remove(_preview_overlay, 'WINDOW'))
+    _registration_cleanup.append(lambda handle=_preview_overlay: bpy.types.SpaceView3D.draw_handler_remove(handle, 'WINDOW'))
     for handlers, callback in (
         (bpy.app.handlers.depsgraph_update_post, invalidate_display_on_edit),
         (bpy.app.handlers.undo_pre, profile_history_pre),

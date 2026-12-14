@@ -18,7 +18,7 @@ from bpy.props import EnumProperty, FloatVectorProperty, BoolProperty, IntProper
 from .performance import evaluated_ray_candidate, ray_intersects_bounds
 from . import EDIT_ALIGNMENT_ITEMS, AXIS_ITEMS as ALIGN_AXIS_ITEMS, UP_AXIS_ITEMS, WORLD_AXIS_ITEMS
 
-VERSION = '2.0.64'
+VERSION = '2.0.67'
 _active = {}
 _shader = None
 _slide_shader = None
@@ -1297,7 +1297,7 @@ def register():
         return
     try:
         bpy.utils.register_class(MESH_OT_normal_align_component_transform)
-        _component_cleanup.append(lambda: bpy.utils.unregister_class(MESH_OT_normal_align_component_transform))
+        _component_cleanup.append(lambda cls=MESH_OT_normal_align_component_transform: bpy.utils.unregister_class(cls))
         bpy.types.Scene.normal_align_component_step=BoolProperty(name='Step',description='Use transform increments instead of geometry snapping in Fast Transform; Ctrl temporarily disables, Shift uses finer steps',default=False)
         _component_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_component_step'))
         bpy.types.Scene.normal_align_component_radius=FloatProperty(name='Soft Selection Radius',subtype='DISTANCE',unit='LENGTH',default=1.,min=1e-5,max=5000.0)
@@ -1305,7 +1305,7 @@ def register():
         bpy.types.Scene.normal_align_component_min_verts=IntProperty(name='Minimum Mesh Vertices',default=0,min=0,max=10000000)
         _component_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_component_min_verts'))
         _handler=bpy.types.SpaceView3D.draw_handler_add(draw_preview,(),'WINDOW','POST_VIEW')
-        _component_cleanup.append(lambda: bpy.types.SpaceView3D.draw_handler_remove(_handler,'WINDOW'))
+        _component_cleanup.append(lambda handle=_handler: bpy.types.SpaceView3D.draw_handler_remove(handle,'WINDOW'))
     except Exception:
         unregister()
         raise

@@ -1,4 +1,4 @@
-# Normal Align 2.0.64
+# Normal Align 2.0.67
 
 **Move, snap and align geometry with a combined transform gizmo.**
 
@@ -9,7 +9,7 @@ Normal Align combines surface placement in Object Mode with connected-island and
 
 ## Installation
 
-In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.64.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
+In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.67.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
 
 Open the 3D Viewport toolbar (`T`) and activate **Normal Align**, located near the Transform tool.
 
@@ -96,4 +96,8 @@ When Fast Transform is off, or for irregular topology, Auto Merge, edit symmetry
 
 ### Dense-mesh latency
 
-For the lowest drag-start synchronization overhead, use **Shaded Overlay (Fast)** in Edit Mode Settings. The original geometry remains visible until release. **Shaded + Hide Original** remains the default and requires native mesh visibility synchronization. The experimental stationary BVH cache is still opt-in; profiling reports cache misses and the interval from preview preparation completion to the first draw. Undo remains native and retains separate undo steps.
+For the lowest drag-start synchronization overhead, use **Shaded Overlay (Fast)** in Edit Mode Settings. The original geometry remains visible until release. **Shaded + Hide Original** remains the default and requires native mesh visibility synchronization. The experimental stationary BVH cache is still opt-in; navigation profiling is disabled in public builds. Undo remains native and retains separate undo steps.
+
+### Custom normals and exact face scaling
+
+Exact oblique Object Mode scaling preserves custom corner-normal directions using inverse-transpose transformation on a private mesh copy. Weighted Normal and Normal Edit modifiers are permitted; other enabled modifiers, shape keys and child objects remain protected. Cancel restores the original mesh. Interactive testing is pending.
