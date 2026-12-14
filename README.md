@@ -1,4 +1,4 @@
-# Normal Align 2.0.63
+# Normal Align 2.0.64
 
 **Move, snap and align geometry with a combined transform gizmo.**
 
@@ -9,13 +9,15 @@ Normal Align combines surface placement in Object Mode with connected-island and
 
 ## Installation
 
-In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.63.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
+In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.64.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
 
 Open the 3D Viewport toolbar (`T`) and activate **Normal Align**, located near the Transform tool.
 
 ## Gizmo appearance
 
 Object Mode and Edit Mode have independent **Gizmo Size** and **Gizmo Thickness** sliders in the Normal Align Settings popover and add-on preferences. Thickness ranges from 1 to 6 (default 1.0 in both modes); it adjusts the rotation rings, center ring, cage outline and move arrow shafts without changing the gizmo size, handle positions or transform pivot. Filled scale and plane handles retain their existing sizes. Preferences are saved independently of the scene.
+
+The large white view-axis rotation ring is omitted in both modes. The three colored axis rings, small white center drag ring and uniform scale icon remain available.
 
 ## Shared alignment settings
 
@@ -65,7 +67,6 @@ Select vertices, edges or faces and activate Normal Align. Use the Move dropdown
 | X/Y/Z arrows | Constrained translation |
 | Plane squares | Two-axis translation |
 | Colored rings | Rotation around gizmo axes |
-| Outer white ring | View-axis rotation |
 | Axis cubes | Single-axis scale |
 | Outer scale icon | Uniform scale |
 | White center ring | Free move or surface alignment |

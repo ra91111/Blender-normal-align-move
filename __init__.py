@@ -18,7 +18,7 @@ from bpy.props import EnumProperty, FloatProperty, BoolProperty, FloatVectorProp
 
 from .performance import DisplayCache, RepeatSnapCache, evaluated_ray_candidate, ray_intersects_bounds
 
-ADDON_VERSION = "2.0.63"
+ADDON_VERSION = "2.0.64"
 
 
 def hide_source_for_preview(context):
@@ -5597,7 +5597,7 @@ class VIEW3D_GT_normal_align_handle(bpy.types.Gizmo):
             h = .055
             self.hit_shape = self.build_shape('TRIS',gizmo_quad((-h,-h,0),(h,-h,0),(h,h,0),(-h,h,0)))
         elif kind == 'UNIFORM':
-            # View-facing proportional scale symbol, outside the outer ring.
+            # View-facing proportional scale symbol, outside the colored rings.
             # Small filled square plus a larger outlined square and diagonal arrow.
             cx, cy = -1.25, -1.25
             size = 1.18
@@ -5871,11 +5871,9 @@ class _NormalAlignGizmoMixin:
         if self.edit_mode:
             for i,a in enumerate('XYZ'):
                 g=handle('ROTATE',a,colors[i]); op=g.target_set_operator('mesh.normal_align_shape_transform'); op.operation='ROTATE'; op.axis=a
-            g=handle('VIEW','VIEW',(.8,.8,.8),.75); op=g.target_set_operator('mesh.normal_align_shape_transform'); op.operation='ROTATE'; op.axis='VIEW'
         else:
             for i,a in enumerate('XYZ'):
                 g=handle('ROTATE',a,colors[i]); op=g.target_set_operator('object.normal_align_rotate'); op.axis=a
-            g=handle('VIEW','VIEW',(.8,.8,.8),.75); op=g.target_set_operator('object.normal_align_rotate'); op.axis='VIEW'
         for plane,color in (('XY',colors[2]),('YZ',colors[0]),('XZ',colors[1])):
             g=handle('PLANE',plane,color,.48)
             if self.edit_mode:

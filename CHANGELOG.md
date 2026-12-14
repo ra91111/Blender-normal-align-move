@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.64 — Simplified combined gizmo
+
+- Remove the outer white view-axis rotation handle in Object and Edit Mode, including Fast Transform.
+- Retain the small white center drag ring, colored XYZ rotation rings, uniform scale icon and all cage handles.
+- Preserve existing alignment, transform behavior and appearance defaults.
+
+Static syntax, gizmo setup and archive checks only. Live Blender testing remains outstanding.
+
 ## 2.0.63 — Consistent installation defaults
 
 - Default to Surface + Face Edges alignment in Object and Edit Mode, including general Object Mode placement and Fast Transform.

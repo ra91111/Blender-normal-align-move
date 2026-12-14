@@ -1,8 +1,7 @@
-# Normal Align 2.0.63 — Consistent installation defaults
+# Normal Align 2.0.64 — Simplified combined gizmo
 
-- Default to Surface + Face Edges alignment in Object and Edit Mode, including general Object Mode placement and Fast Transform.
-- Enable Align Surface Heading and Oppose Normals by default in both modes.
-- Set independent Object and Edit Mode gizmo size defaults to 100% and thickness to 1.0, including fallback values.
-- Keep all other transformation behavior and explicitly saved settings unchanged.
+- Removed the outer white view-axis rotation ring in Object and Edit Mode, including Fast Transform.
+- Preserved XYZ rotation, center-ring movement and surface alignment, scale handles and cage.
+- Kept the existing gizmo size and thickness defaults.
 
-Static default-value, syntax and archive checks only. Live Blender testing remains outstanding.
+Static syntax and archive checks passed. Live Blender testing remains outstanding.
