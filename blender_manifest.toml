@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "normal_align"
-version = "2.0.75"
+version = "2.0.79"
 name = "Normal Align"
 tagline = "Surface alignment and fast GPU-preview mesh transforms"
 maintainer = "Normal Align Contributors"
@@ -22,6 +22,9 @@ paths_exclude_pattern = [
   "/TEST_CHECKLIST.md",
   "/TEST_AFFINE_RUNTIME.py",
   "/TEST_REGISTRATION_STATIC.py",
+  "/TEST_LINKED_STATIC.py",
+  "/TEST_POSITION_STATIC.py",
+  "/TEST_ROTATION_LOCK_STATIC.py",
   ".DS_Store",
   "Thumbs.db",
 ]

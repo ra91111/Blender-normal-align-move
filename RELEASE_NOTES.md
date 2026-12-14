@@ -1,9 +1,6 @@
-## Normal Align v2.0.75 — Toolbar Registration Reliability
+# Normal Align v2.0.79 — Compact Object Mode Toolbar
 
-- Accept equivalent owned toolbar definitions without relying solely on Python object identity.
-- Roll back partially inserted toolbar entries when registration fails.
-- Preserve duplicate-install protection and public API fallback.
-- Extend registration regression simulations.
-- No changes to scaling, snapping, modifier handling or transformation functionality.
-
-Live Blender testing remains outstanding.
+- Move the Native preset from the Object Mode tool header into Settings; keep its existing confirmation and sidebar access.
+- Shorten the Object Mode header label Transform Only to Transform without changing its behavior.
+- Keep Edit Mode and all transformation functionality unchanged.
+- Live Blender visual verification remains outstanding.

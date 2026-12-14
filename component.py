@@ -13,12 +13,12 @@ from mathutils import Vector, Matrix, Quaternion
 from mathutils.geometry import tessellate_polygon
 from bpy_extras import view3d_utils as vu
 from gpu_extras.batch import batch_for_shader
-from bpy.props import EnumProperty, FloatVectorProperty, BoolProperty, IntProperty, FloatProperty, StringProperty
+from bpy.props import EnumProperty, FloatVectorProperty, BoolProperty, BoolVectorProperty, IntProperty, FloatProperty, StringProperty
 
 from .performance import evaluated_ray_candidate, ray_intersects_bounds
 from . import EDIT_ALIGNMENT_ITEMS, AXIS_ITEMS as ALIGN_AXIS_ITEMS, UP_AXIS_ITEMS, WORLD_AXIS_ITEMS
 
-VERSION = '2.0.75'
+VERSION = '2.0.79'
 _active = {}
 _shader = None
 _slide_shader = None
@@ -587,6 +587,9 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
     aligned_rotation: FloatVectorProperty(size=4,default=(1,0,0,0),options={'HIDDEN','SKIP_SAVE'})
     aligned_anchor: FloatVectorProperty(size=3,options={'HIDDEN','SKIP_SAVE'})
     alignment: EnumProperty(name='Alignment', items=EDIT_ALIGNMENT_ITEMS, default='SURFACE')
+    lock_rotation: BoolProperty(name='Lock Rotation', default=False, description='Preserve rotation during surface snapping')
+    lock_rotation_axes: BoolVectorProperty(name='Rotation Lock Axes', size=3, default=(True,True,True), description='Lock relative rotation components in the gizmo frame at drag start')
+    rotation_lock_basis: FloatVectorProperty(size=4, default=(1,0,0,0), options={'HIDDEN','SKIP_SAVE'})
     align_heading: BoolProperty(name='Align Surface Heading', default=True)
     flip: BoolProperty(name='Oppose Normals', default=True)
     twist: FloatProperty(name='Twist', subtype='ANGLE', default=0)
@@ -894,6 +897,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
                     tangent=v if v.dot(tangent)>=0 else -v
         self.aligned_anchor=anchor
         self.align_source=(normal,tangent,mat.to_quaternion().normalized(),kind)
+        self.rotation_lock_basis=self.basis.to_quaternion().normalized()
     def surface_target(self,c,e,p):
         from . import LocalEditSurface, pick, active_geometry_snap_modes
         scene=c.scene; ts=scene.tool_settings
@@ -915,7 +919,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
             if external is not None and (result is None or external[4]<result[4]): result=external
         return mode,result[:4] if result is not None else None
     def aligned_delta(self,c,e,p):
-        from . import MESH_OT_normal_align_edit
+        from . import MESH_OT_normal_align_edit, position_only_alignment
         mode,target=self.surface_target(c,e,p)
         if target is None and self._last_surface_contact is not None and e.type=='LEFTMOUSE' and e.value=='RELEASE':
             old_p,old_ctrl,old_mode,old_target=self._last_surface_contact
@@ -932,10 +936,10 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
         # heading, normal direction, offset and manual rotation adjustment.
         state=SimpleNamespace(redo_center=anchor,redo_normal=normal,redo_tangent=tangent,
             redo_basis=basis,redo_source_kind=kind,redo_snapped=True,
-            redo_vertex_position=(kind=='VERTEX' and mode=='VERTEX' and scene.normal_align_edit_vertex_grab=='TRANSLATE'),
+            redo_vertex_position=(not (scene.normal_align_edit_lock_rotation and all(scene.normal_align_edit_lock_rotation_axes)) and scene.normal_align_edit_alignment != 'POSITION' and kind=='VERTEX' and mode=='VERTEX' and scene.normal_align_edit_vertex_grab=='TRANSLATE'),
             free_delta=(0,0,0),redo_target_point=point,redo_target_normal=n,
             redo_target_tangent=t,redo_target_basis=ob.matrix_world.to_quaternion().normalized(),
-            alignment=scene.normal_align_edit_alignment,align_heading=scene.normal_align_v178_heading,
+            alignment=scene.normal_align_edit_alignment,lock_rotation=scene.normal_align_edit_lock_rotation,lock_rotation_axes=tuple(scene.normal_align_edit_lock_rotation_axes),rotation_lock_basis=self.rotation_lock_basis,align_heading=scene.normal_align_v178_heading,
             flip=flip,twist=scene.normal_align_edit_twist,offset=scene.normal_align_edit_offset,
             pitch=scene.normal_align_edit_pitch,yaw=scene.normal_align_edit_yaw,
             axis_flip=scene.normal_align_edit_axis_flip,normal_axis=scene.normal_align_v178_axis,
@@ -944,7 +948,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
         self._alignment_redo_state=state
         self.aligned_rotation=matrix.to_quaternion().normalized()
         self.aligned_move=True
-        self.snap_state='Vertex snap only' if state.redo_vertex_position else mode.replace('_',' ').title()+' snap + align'
+        self.snap_state='Position only (rotation locked)' if position_only_alignment(state) else 'Vertex snap only' if state.redo_vertex_position else mode.replace('_',' ').title()+' snap + align'
         return matrix@anchor-anchor
     def snap_move(self,c,e,p,out):
         ts=c.scene.tool_settings; modes=snap_modes(ts); self.snap_state=''
@@ -1167,7 +1171,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
                 if self.operation=='MOVE' and self.aligned_move and self._alignment_redo_state is not None:
                     for name in ('redo_source_kind','redo_normal','redo_tangent','redo_basis','redo_target_point',
                                  'redo_target_normal','redo_target_tangent','redo_target_basis','redo_vertex_position',
-                                 'alignment','align_heading','flip','twist','offset','pitch','yaw','axis_flip','normal_axis','up_axis','world_axis'):
+                                 'alignment','lock_rotation','lock_rotation_axes','rotation_lock_basis','align_heading','flip','twist','offset','pitch','yaw','axis_flip','normal_axis','up_axis','world_axis'):
                         setattr(self, name, getattr(self._alignment_redo_state, name))
                 self._alignment_redo_state=None
                 result=self.commit(self.snapshots,self.world_transform(),regions=regions)
@@ -1250,13 +1254,13 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
                 from . import MESH_OT_normal_align_edit
                 names=('redo_source_kind','redo_normal','redo_tangent','redo_basis','redo_target_point',
                        'redo_target_normal','redo_target_tangent','redo_target_basis','redo_vertex_position',
-                       'alignment','align_heading','flip','twist','offset','pitch','yaw','axis_flip','normal_axis','up_axis','world_axis')
+                       'alignment','lock_rotation','lock_rotation_axes','rotation_lock_basis','align_heading','flip','twist','offset','pitch','yaw','axis_flip','normal_axis','up_axis','world_axis')
                 state=SimpleNamespace(**{name:getattr(self,name) for name in names},
                     redo_center=Vector(self.aligned_anchor),redo_snapped=True,free_delta=(0,0,0))
                 transform=MESH_OT_normal_align_edit.alignment_transform(state)
             result=self.commit(snapshots,transform)
             if 'FINISHED' in result and self.operation=='MOVE' and self.aligned_move and not self.redo_vertex_position:
-                for name in ('alignment','twist','offset','pitch','yaw','axis_flip'):
+                for name in ('alignment','lock_rotation','lock_rotation_axes','twist','offset','pitch','yaw','axis_flip'):
                     setattr(c.scene,'normal_align_edit_'+name,getattr(self,name))
                 for scene_name, name in (('normal_align_v178_heading','align_heading'),
                     ('normal_align_v178_axis','normal_axis'),('normal_align_v180_up_axis','up_axis'),

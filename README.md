@@ -1,4 +1,4 @@
-# Normal Align 2.0.75
+# Normal Align 2.0.79
 
 **Move, snap and align geometry with a combined transform gizmo.**
 
@@ -7,9 +7,13 @@ Normal Align combines surface placement in Object Mode with connected-island and
 - Minimum Blender version: 4.5.0. Intended for Blender 4.5–5.3.
 - License: GPL-3.0-or-later; bundled toolbar icon and generator: CC0-1.0.
 
+## Position-only surface snapping
+
+Choose **Alignment → Position Only** or enable **Lock Rotation** next to Alignment to move the grabbed point along the target surface without rotating the object or selected geometry. Surface Offset is still applied along the target normal. The lock only affects surface alignment, not manual rotation rings. Object and Edit Mode have independent lock settings, off by default. Unlock to resume the chosen alignment preset. Fast Transform uses the same translation path.
+
 ## Installation
 
-In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.75.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
+In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.79.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
 
 Open the 3D Viewport toolbar (`T`) and activate **Normal Align**, located near the Transform tool.
 
@@ -25,7 +29,7 @@ Both Object and Edit Mode expose **Alignment** and **Settings** in the Normal Al
 
 ## Object Mode
 
-The Grab and Target tool-header dropdowns use compact widths; the Settings popover retains the full-width controls and all choices.
+The Grab and Target tool-header dropdowns use compact widths; the Settings popover retains the full-width controls and all choices. The Object Mode header uses the short label **Transform** for Transform Only. The separate Native preset is available in Settings and the Normal Align sidebar, not in the tool header.
 
 **X — Flip Axis 180°:** during surface placement, flip the object and move its actual opposite mesh support onto the target plane. The correction follows the target normal and respects Surface Offset. Press X again to return to the original grab contact. The grabbed-face frame remains stored, the object origin is not edited, and F9 Flip Axis uses the same correction. The evaluated mesh vertices determine the contact plane, avoiding the extra gap from a projected bounding box. Invalid or empty evaluated geometry falls back to the bounding box. Edit Mode flip behavior is unchanged.
 
@@ -49,7 +53,7 @@ The Object Mode **Gizmo** toggle hides the Normal Align arrows, plane handles an
 
 Enable **Cage** for tight evaluated geometry bounds in the current gizmo frame and one-axis face, independent two-axis edge and free corner grips (optional uniform lock). In Auto / Face the cage fits only the active grabbed object. Each of the six face-center handles scales only its own side: the opposite bounding plane stays fixed, in the displayed cage orientation. This temporary scaling anchor does not replace the remembered gizmo pivot. Edge grips scale along two axes while the opposite edge stays fixed; corner grips scale freely along the three cage axes from a view-plane drag while the opposite corner stays fixed. Enable **Lock Corners** to restore uniform corner scaling. Grips solve the 3D ray constraint when possible, with a projected fallback for shallow views. **Link XY** scales X and Y together while keeping the Z factor at 1, around the opposite cage edge. Cage scaling uses whole-object transforms when representable; exact oblique Auto / Face scales use the final Normal Align Transform modifier when necessary. Shift gives precision; Ctrl gives incremental scaling. Geometry snapping for cage scaling supports a single selected mesh with the magnet and scale snapping enabled; multiple selected meshes support incremental cage scaling. Native object transformations are subject to Blender's object transform representation, including nonuniform parent scales and constraints.
 
-**Transform Only** disables surface alignment for direct mesh and center-ring drags; those drags still move the active object. Native handles operate on the selected objects. Combined Auto / Face handles operate on the active grabbed object; Local and Global handles move selected editable objects. The Edit Mode GPU component preview, selected-component pivots, soft component selection and topology slides remain Edit Mode functionality. Object Mode settings are saved separately in the scene.
+**Transform** (Transform Only) disables surface alignment for direct mesh and center-ring drags; those drags still move the active object. Native handles operate on the selected objects. Combined Auto / Face handles operate on the active grabbed object; Local and Global handles move selected editable objects. The Edit Mode GPU component preview, selected-component pivots, soft component selection and topology slides remain Edit Mode functionality. Object Mode settings are saved separately in the scene.
 
 ## Edit Mode
 
@@ -102,9 +106,13 @@ For the lowest drag-start synchronization overhead, use **Shaded Overlay (Fast)*
 
 Object Mode Settings → **Scale Commit** controls what happens to the generated Normal Align Transform when scaling is confirmed:
 
-- **Auto Apply (default):** bake only the Normal Align matrix into a private base mesh and remove the generated modifier, even with other modifiers present. Existing modifiers remain live and in order, but their evaluated results may change (for example Bevel, Mirror or Boolean).
+- **Auto Apply (default):** bake only the Normal Align matrix into a single-user base mesh and remove the generated modifier, even with other modifiers present. Existing modifiers remain live and in order, but their evaluated results may change (for example Bevel, Mirror or Boolean).
 - **Safe Apply:** bake only editable plain meshes without other modifiers or shape keys; otherwise retain the final stage to preserve the preview.
 - **Keep Modifier:** retain the final Normal Align Transform and reuse it when possible.
 - **Always Add Modifier (off by default):** route every Combined gizmo or cage scale through the final modifier, including uniform and local-axis scaling. Combine with Keep Modifier for fully non-destructive scaling. This setting does not affect Edit Mode or Blender native tools.
 
-Shape keys, linked or uneditable mesh data, and unsuccessful bakes retain the final modifier in both apply modes. Existing user modifiers are never applied or removed. Baking preserves UVs, topology and custom corner normals and isolates shared mesh users. Cancel restores the prior state. Child hierarchies, locked channels and active constraints still have safeguards. Pinned final modifiers (including Smooth by Angle) remain pinned and evaluate after Normal Align. Auto Apply removes only Normal Align; Safe Apply retains it if other modifiers exist. Geometry-changing pinned modifiers may reevaluate after scaling. The post-stack preview scales evaluated geometry, not upstream modifier parameters or external cutter/rig objects. Expensive stacks may increase drag evaluation cost. Use Undo to discard baked deformation; remove a retained generated modifier and re-grab a face to refresh the pivot if needed. Edit Mode operates on base geometry. Runtime evaluation and undo still need Blender testing.
+Shape keys, shared mesh data (Alt+D linked duplicates), library-linked or uneditable mesh data, and unsuccessful bakes retain the final modifier in both apply modes. Existing user modifiers are never applied or removed. Baking preserves UVs, topology and custom corner normals without changing other mesh users. Shared meshes remain linked: the affine modifier is retained on the scaled object only, so subsequent base mesh edits propagate to every duplicate. Ordinary representable object scaling still needs no modifier unless Always Add Modifier is enabled. Previously broken links are not automatically repaired. Cancel restores the prior state. Child hierarchies, locked channels and active constraints still have safeguards. Pinned final modifiers (including Smooth by Angle) remain pinned and evaluate after Normal Align. Auto Apply removes only Normal Align; Safe Apply retains it if other modifiers exist. Geometry-changing pinned modifiers may reevaluate after scaling. The post-stack preview scales evaluated geometry, not upstream modifier parameters or external cutter/rig objects. Expensive stacks may increase drag evaluation cost. Use Undo to discard baked deformation; remove a retained generated modifier and re-grab a face to refresh the pivot if needed. Edit Mode operates on base geometry. Runtime evaluation and undo still need Blender testing.
+
+### Per-axis rotation locks
+
+Enable **Lock Rotation**, then toggle X, Y and Z individually. A selected axis is locked. All three are selected by default, preserving the original translation-only behavior. Partial locks zero the corresponding relative XYZ Euler rotation components in the gizmo coordinate frame captured at the start of the drag; they are not absolute object rotation-channel locks. The grabbed contact point still snaps to the target, but partial locks can prevent full normal alignment. The Position Only preset always preserves the complete rotation. Manual rotation handles are unaffected. Object and Edit Mode settings are independent, including Fast Transform and F9.

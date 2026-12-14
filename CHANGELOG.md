@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.0.79 — Compact Object Mode toolbar
+
+- Move the Native preset from the Object Mode tool header into Settings; keep its existing confirmation and sidebar access.
+- Shorten the Object Mode header label Transform Only to Transform without changing its behavior.
+- Keep Edit Mode and all transformation functionality unchanged.
+- Live Blender visual verification remains outstanding.
+
+## 2.0.78 — Per-axis rotation locks
+
+- Add independent X, Y and Z rotation lock buttons in Object and Edit Mode, Settings and F9.
+- Filter automatic surface alignment in the frozen drag-start gizmo frame, including Fast Transform.
+- Keep all three axes locked by default when Lock Rotation is enabled. Position Only and manual XYZ rotation remain unchanged.
+- Add static regression tests; interactive Blender testing remains outstanding.
+
+## 2.0.77 — Position-only surface snapping
+
+- Add Position Only to the alignment presets in Object and Edit Mode.
+- Add independent Lock Rotation toggles to both tool headers, Settings and F9.
+- Preserve the original orientation and scale during surface snapping, including Fast Transform. Surface Offset remains available.
+- Leave deliberate gizmo rotation and the Surface + Face Edges default unchanged.
+- Add standalone translation regression tests; interactive Blender testing remains outstanding.
+
+## 2.0.76 — Preserve linked duplicates
+
+- Retain the per-object affine modifier in Auto Apply and Safe Apply when mesh data has multiple real users (Alt+D duplicates).
+- Keep shared mesh data intact, without affecting other objects or automatically making data single-user.
+- Preserve single-user baking, ordinary object transforms and existing modifier order.
+- Add shared-mesh runtime and static regression tests; live Blender verification remains outstanding.
+
 ## 2.0.75 — Toolbar registration rollback
 
 - Accept copied toolbar definitions when the tool ID and exact draw callback establish ownership.

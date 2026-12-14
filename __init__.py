@@ -14,12 +14,12 @@ from gpu_extras.batch import batch_for_shader
 from pathlib import Path
 from mathutils import Vector, Quaternion, Matrix
 from bpy_extras import view3d_utils
-from bpy.props import EnumProperty, FloatProperty, BoolProperty, FloatVectorProperty, StringProperty, IntProperty
+from bpy.props import EnumProperty, FloatProperty, BoolProperty, BoolVectorProperty, FloatVectorProperty, StringProperty, IntProperty
 
 from .affine_modifier import AffineDrag
 from .performance import DisplayCache, RepeatSnapCache, evaluated_ray_candidate, ray_intersects_bounds
 
-ADDON_VERSION = "2.0.75"
+ADDON_VERSION = "2.0.79"
 # Developer-only navigation diagnostics, disabled in public builds.
 _PROFILE_IDLE = False
 
@@ -223,6 +223,7 @@ EDIT_ALIGNMENT_ITEMS = [
     ('UPRIGHT', 'Local Up to Surface', 'Align the chosen local up axis outward to the surface'),
     ('WORLD', 'World Axis to Surface', 'Align the chosen local up axis and projected world heading'),
     ('LOCAL', 'Match Target XYZ', 'Rotate selected geometry to match the target object axes'),
+    ('POSITION', 'Position Only', 'Snap to the target without changing rotation'),
 ]
 
 
@@ -455,6 +456,48 @@ def normal_align_tool_active(context, mode):
     return tool is not None and tool.idname == expected
 
 
+def position_only_alignment(data):
+    """Lock applies only to surface placement, not deliberate gizmo rotation."""
+    return data.alignment == 'POSITION' or (bool(getattr(data, 'lock_rotation', False))
+        and all(getattr(data, 'lock_rotation_axes', (True, True, True))))
+
+
+def constrain_alignment_rotation(data, rotation):
+    """Filter the relative XYZ Euler rotation in the frozen drag-start gizmo frame.
+
+    This is not a lock on the object's absolute Euler channels. Preserve the
+    exact original quaternion when no axes are locked.
+    """
+    axes = getattr(data, 'lock_rotation_axes', (True, True, True))
+    if not getattr(data, 'lock_rotation', False) or not any(axes):
+        return rotation
+    if all(axes):
+        return Quaternion()
+    basis = Quaternion(data.rotation_lock_basis).normalized()
+    local = basis.inverted() @ rotation @ basis
+    angles = local.to_euler('XYZ')
+    for i, locked in enumerate(axes):
+        if locked:
+            angles[i] = 0.0
+    return (basis @ angles.to_quaternion() @ basis.inverted()).normalized()
+
+
+def draw_rotation_lock(layout, data, lock_name='lock_rotation', axes_name='lock_rotation_axes'):
+    row = layout.row(align=True)
+    enabled = getattr(data, lock_name)
+    row.prop(data, lock_name, text='Lock Rotation', icon='LOCKED' if enabled else 'UNLOCKED', toggle=True)
+    if enabled:
+        for i, axis in enumerate('XYZ'):
+            row.prop(data, axes_name, index=i, text=axis, toggle=True)
+
+
+def position_only_delta(anchor, point, normal, offset):
+    n = Vector(normal)
+    if n.length_squared > 1e-20:
+        n.normalize()
+    return Vector(point) + n * offset - Vector(anchor)
+
+
 def draw_alignment_controls(layout, data, names=None, pivot_flip=None):
     """One order and naming for toolbar popovers, sidebar and F9 redo."""
     names = names or {}
@@ -462,6 +505,13 @@ def draw_alignment_controls(layout, data, names=None, pivot_flip=None):
         layout.prop(data, names.get(name, name), text=label)
     mode = getattr(data, names.get('alignment', 'alignment'))
     prop('alignment', 'Alignment')
+    lock_name = names.get('lock_rotation', 'lock_rotation')
+    axes_name = names.get('lock_rotation_axes', 'lock_rotation_axes')
+    draw_rotation_lock(layout, data, lock_name, axes_name)
+    if mode == 'POSITION' or (getattr(data, lock_name) and all(getattr(data, axes_name))):
+        prop('offset', 'Surface Offset')
+        layout.label(text='Snap position; preserve rotation.')
+        return
     if mode == 'AXIS': prop('normal_axis', 'Source Normal Axis')
     if mode in {'UPRIGHT', 'WORLD'}: prop('up_axis', 'Up Axis')
     if mode == 'WORLD': prop('world_axis', 'World Heading Axis')
@@ -485,7 +535,9 @@ def draw_scene_alignment(layout, scene, edit=False):
     names = {name: prefix+name for name in ('flip','twist','offset','pitch','yaw','axis_flip')}
     names.update(alignment='normal_align_edit_alignment' if edit else 'normal_align_object_face_alignment' if face else 'normal_align_v112_alignment',
                  normal_axis='normal_align_v178_axis', up_axis='normal_align_v180_up_axis',
-                 world_axis='normal_align_v181_world_axis', align_heading='normal_align_v178_heading')
+                 world_axis='normal_align_v181_world_axis', align_heading='normal_align_v178_heading',
+                 lock_rotation='normal_align_edit_lock_rotation' if edit else 'normal_align_object_lock_rotation',
+                 lock_rotation_axes='normal_align_edit_lock_rotation_axes' if edit else 'normal_align_object_lock_rotation_axes')
     draw_alignment_controls(layout, scene, names, 'normal_align_v178_flip' if edit else None)
 
 
@@ -552,7 +604,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
     pitch: FloatProperty(name='Up / Down', subtype='ANGLE', default=0)
     yaw: FloatProperty(name='Left / Right', subtype='ANGLE', default=0)
     axis_flip: BoolProperty(name='Flip Axis 180°', default=False)
-    alignment: EnumProperty(name='Alignment', items=[('PIVOT','Pivot + Grabbed Face','Snap the existing origin and align the grabbed face outward to the target normal'),('SURFACE','Surface + Face Edges','Align picked normals and actual face edges without editing pivots'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Rotate whole object to match target local axes; picked normals may not match') ], default='SURFACE')
+    alignment: EnumProperty(name='Alignment', items=[('PIVOT','Pivot + Grabbed Face','Snap the existing origin and align the grabbed face outward to the target normal'),('SURFACE','Surface + Face Edges','Align picked normals and actual face edges without editing pivots'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Rotate whole object to match target local axes; picked normals may not match'),('POSITION','Position Only','Snap to the target without changing rotation') ], default='SURFACE')
     normal_axis: EnumProperty(name='Source Normal Axis', items=AXIS_ITEMS, default='AUTO')
     up_axis: EnumProperty(name='Up Axis', items=UP_AXIS_ITEMS, default='+Z')
     world_axis: EnumProperty(name='World Heading Axis', items=WORLD_AXIS_ITEMS, default='+X')
@@ -560,6 +612,9 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
     target_frame: FloatVectorProperty(size=9, options={'HIDDEN','SKIP_SAVE'})
     target_tangent: FloatVectorProperty(size=3, options={'HIDDEN','SKIP_SAVE'})
     align_heading: BoolProperty(name='Align Surface Heading', default=True, description='Match source and target tangent axes as well as normals')
+    lock_rotation: BoolProperty(name='Lock Rotation', default=False, description='Preserve rotation during surface snapping; manual gizmo rotation remains available')
+    lock_rotation_axes: BoolVectorProperty(name='Rotation Lock Axes', size=3, default=(True,True,True), description='Lock relative rotation components in the gizmo frame at drag start')
+    rotation_lock_basis: FloatVectorProperty(size=4, default=(1,0,0,0), options={'HIDDEN','SKIP_SAVE'})
     twist: FloatProperty(name='Twist',subtype='ANGLE',default=0)
     offset: FloatProperty(name='Surface Offset',subtype='DISTANCE',default=0)
     object_name: StringProperty(options={'HIDDEN','SKIP_SAVE'})
@@ -680,6 +735,8 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         self.mode=c.scene.normal_align_v178_mode
         self.grab=c.scene.normal_align_v178_grab
         self.alignment=c.scene.normal_align_v112_alignment
+        self.lock_rotation=c.scene.normal_align_object_lock_rotation
+        self.lock_rotation_axes=c.scene.normal_align_object_lock_rotation_axes
         self.normal_axis=c.scene.normal_align_v178_axis
         self.up_axis=c.scene.normal_align_v180_up_axis
         self.world_axis=c.scene.normal_align_v181_world_axis
@@ -725,6 +782,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
                 axis = {'+X': (1,0,0), '-X': (-1,0,0), '+Y': (0,1,0), '-Y': (0,-1,0), '+Z': (0,0,1), '-Z': (0,0,-1)}.get(self.up_axis, (0,0,1))
                 self.source_normal = m.to_quaternion().normalized() @ Vector(axis)
                 self.source_tangent = m.to_quaternion().normalized() @ Vector(axis).orthogonal().normalized()
+            self.rotation_lock_basis = object_gizmo_rotation(c).to_quaternion().normalized()
             self._source = True
             self._drag_depth = Vector(self.source_point)
             wx, wy = drag_press(e)
@@ -798,6 +856,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
                         original = Matrix([self.original[i:i+4] for i in range(0,16,4)])
                         self._face_anchor_touched = remember_object_face(
                             obj, original, self.source_point, self.source_normal, self.source_tangent)
+                    self.rotation_lock_basis = object_gizmo_rotation(c).to_quaternion().normalized()
                     self._source=True
                     self._drag_depth=Vector(self.source_point)
                     wx, wy = drag_press(e)
@@ -814,7 +873,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             c.area.header_text_set(None)
             self.restore(c,obj)
             return {'CANCELLED'}
-        if e.value=='PRESS':
+        if e.value=='PRESS' and not position_only_alignment(self):
             if e.type=='LEFT_ARROW': self.yaw -= math.pi/2
             if e.type=='RIGHT_ARROW': self.yaw += math.pi/2
             if e.type=='UP_ARROW': self.pitch += math.pi/2
@@ -822,11 +881,11 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             if e.type=='X': self.axis_flip=not self.axis_flip
             if e.type=='R':
                 self.pitch=0; self.yaw=0; self.axis_flip=False; self.twist=0
-        if e.type=='F' and e.value=='PRESS': self.flip=not self.flip
+        if e.type=='F' and e.value=='PRESS' and not position_only_alignment(self): self.flip=not self.flip
         if e.type in {'WHEELUPMOUSE','WHEELDOWNMOUSE'}:
             sign=1 if e.type=='WHEELUPMOUSE' else -1
             if e.shift: self.offset += sign*0.001
-            else: self.twist += sign*math.radians(5)
+            elif not position_only_alignment(self): self.twist += sign*math.radians(5)
         if e.type in {'MOUSEMOVE','F','X','R','LEFT_ARROW','RIGHT_ARROW','UP_ARROW','DOWN_ARROW','WHEELUPMOUSE','WHEELDOWNMOUSE','LEFTMOUSE','LEFT_CTRL','RIGHT_CTRL'}:
             if e.type == 'LEFTMOUSE' and e.value == 'RELEASE' and self._last_contact is not None and self._last_contact[:2] == ((e.mouse_x,e.mouse_y),bool(e.ctrl)):
                 self.remember_settings(c)
@@ -853,8 +912,10 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             self._last_contact = ((e.mouse_x,e.mouse_y),bool(e.ctrl),result) if result is not None else None
             if c.area:
                 source_label = 'Vertex grab | ' if self.auto_vertex_contact else ''
-                flip_label = ' | X: Opposite surface contact' if self.axis_flip and result is not None else ' | X: Flip'
-                c.area.header_text_set('Normal Align | ' + source_label + ('Vertex snap + align' if vertex_hit else 'Move / align') + flip_label + ' | Release: confirm | Esc: cancel')
+                locked = position_only_alignment(self)
+                flip_label = '' if locked else ' | X: Opposite surface contact' if self.axis_flip and result is not None else ' | X: Flip'
+                status = 'Position only (rotation locked)' if locked else 'Vertex snap + align' if vertex_hit else 'Move / align'
+                c.area.header_text_set('Normal Align | ' + source_label + status + flip_label + ' | Release: confirm | Esc: cancel')
             if result is not None:
                 self._valid=True
                 self.snapped=True
@@ -917,6 +978,10 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         return Quaternion(y,self.yaw) @ Quaternion(x,self.pitch + (math.pi if self.axis_flip else 0))
     def apply_alignment(self,c,obj):
         m=Matrix([self.original[i:i+4] for i in range(0,16,4)])
+        if position_only_alignment(self):
+            anchor = m.translation if self.grab == 'ORIGIN' else self.source_point
+            obj.matrix_world = Matrix.Translation(position_only_delta(anchor, self.target_point, self.target_normal, self.offset)) @ m
+            return
         sn=Vector(self.source_normal).normalized(); tn=Vector(self.target_normal).normalized()
         if self.alignment == 'PIVOT':
             # Exact picked world-space face normal, not an assumed local Z axis.
@@ -939,6 +1004,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             q=sn.rotation_difference(-tn if self.flip else tn)
         q=Quaternion(tn,self.twist) @ q
         q=self.quarter_rotation() @ q
+        q=constrain_alignment_rotation(self, q)
         p = m.translation.copy() if self.grab == 'ORIGIN' else Vector(self.source_point)
         target = Vector(self.target_point) + tn * self.offset
         rotation = q.to_matrix()
@@ -964,6 +1030,8 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             return
         # Save only user-facing settings, never picked geometry or transforms.
         c.scene.normal_align_v178_mode=self.mode
+        c.scene.normal_align_object_lock_rotation=self.lock_rotation
+        c.scene.normal_align_object_lock_rotation_axes=self.lock_rotation_axes
         # Origin is a per-drag override, not a change to the saved mesh grab mode.
         if not self.pivot_drag and (self.grab == 'FACE' or self.alignment != 'PIVOT'):
             c.scene.normal_align_v178_grab=getattr(self,'_saved_grab',self.grab)
@@ -2357,6 +2425,9 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
     # BMesh references in the redo path: undo can invalidate them.
     alignment: EnumProperty(name='Alignment', items=EDIT_ALIGNMENT_ITEMS, default='SURFACE')
     align_heading: BoolProperty(name='Align Surface Heading', default=True, description='Match source and target tangent axes as well as normals')
+    lock_rotation: BoolProperty(name='Lock Rotation', default=False, description='Preserve rotation during surface snapping; manual gizmo rotation remains available')
+    lock_rotation_axes: BoolVectorProperty(name='Rotation Lock Axes', size=3, default=(True,True,True), description='Lock relative rotation components in the gizmo frame at drag start')
+    rotation_lock_basis: FloatVectorProperty(size=4, default=(1,0,0,0), options={'HIDDEN','SKIP_SAVE'})
     flip: BoolProperty(name='Oppose Normals', default=True)
     twist: FloatProperty(name='Twist', subtype='ANGLE', default=0)
     offset: FloatProperty(name='Surface Offset', subtype='DISTANCE', default=0)
@@ -2577,6 +2648,9 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
         self.axis_flip = c.scene.normal_align_edit_axis_flip
         self.align_heading = c.scene.normal_align_v178_heading
         self.alignment = c.scene.normal_align_edit_alignment
+        self.lock_rotation = c.scene.normal_align_edit_lock_rotation
+        self.lock_rotation_axes = c.scene.normal_align_edit_lock_rotation_axes
+        self.rotation_lock_basis = edit_gizmo_rotation(c).to_quaternion().normalized()
         self.vertex_count = sum(len(originals) for _, _, _, _, originals in self.meshes)
         self.normal_axis = c.scene.normal_align_v178_axis
         self.up_axis = c.scene.normal_align_v180_up_axis
@@ -2806,7 +2880,7 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
             if e.type not in {'MOUSEMOVE', 'LEFTMOUSE'} or (Vector((e.mouse_x,e.mouse_y))-Vector(self.start)).length < 3:
                 return {'RUNNING_MODAL'}
             self.started = True
-        if e.value == 'PRESS':
+        if e.value == 'PRESS' and not position_only_alignment(self):
             if e.type == 'F': self.flip = not self.flip
             elif e.type == 'X': self.axis_flip = not self.axis_flip
             elif e.type == 'R': self.pitch = self.yaw = self.twist = 0; self.axis_flip = False
@@ -2817,7 +2891,7 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
         if e.type in {'WHEELUPMOUSE','WHEELDOWNMOUSE'}:
             sign = 1 if e.type == 'WHEELUPMOUSE' else -1
             if e.shift: self.offset += sign*.001
-            else: self.twist += sign*math.radians(5)
+            elif not position_only_alignment(self): self.twist += sign*math.radians(5)
         if e.type not in {'MOUSEMOVE','F','X','R','LEFT_ARROW','RIGHT_ARROW','UP_ARROW','DOWN_ARROW','WHEELUPMOUSE','WHEELDOWNMOUSE'} and e.type not in _TRANSFORM_MODIFIER_EVENTS and not (e.type == 'LEFTMOUSE' and e.value == 'CLICK_DRAG'):
             return {'RUNNING_MODAL'}
         if e.type == 'MOUSEMOVE':
@@ -2867,7 +2941,7 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
             target_mode,result = previous_contact
         self._last_surface_contact = (target_mode,result) if result is not None else None
         self.redo_target_mode = target_mode
-        self.redo_vertex_position = target_mode == 'VERTEX' and bool(modes) and self.vertex_translate_only
+        self.redo_vertex_position = not position_only_alignment(self) and target_mode == 'VERTEX' and bool(modes) and self.vertex_translate_only
         self.redo_snapped = result is not None
         free = self.precision.update(tuple(dest - self.center), linked_increment(c.scene,e.ctrl) if linked_step_mode(c.scene) else e.ctrl and (transform_only or not configured_geometry_snap_modes(ts)), e.shift, 1.0, 0.1)
         if free is None:
@@ -2891,6 +2965,8 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
             self.last_world_transform = world_transform.copy()
         if transform_only:
             status = ('Step | Free move' if linked_step_mode(c.scene) else 'Transform Only | Free move')
+        elif position_only_alignment(self) and result is not None:
+            status = 'Position only (rotation locked)'
         elif modes:
             label = {'VERTEX':'Vertex','EDGE':'Edge','EDGE_MIDPOINT':'Edge Center','FACE_CENTER':'Face Center','FACE':'Face','SMOOTH':'Smooth'}.get(target_mode,target_mode.title())
             status = (label+' snapped' + ('' if self.redo_vertex_position else ' + aligned')) if result is not None else 'Free move | No geometry in snap radius'
@@ -2902,6 +2978,9 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
 
     def alignment_transform(self):
         center = Vector(self.redo_center)
+        if position_only_alignment(self):
+            delta = position_only_delta(center, self.redo_target_point, self.redo_target_normal, self.offset) if self.redo_snapped else Vector(self.free_delta)
+            return Matrix.Translation(delta)
         if self.redo_vertex_position:
             # Exact contact from the original grabbed vertex. Do not apply
             # remembered surface offsets, normal rotations or twist.
@@ -2943,6 +3022,7 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
             x = edge_frame(n,tangent).col[0].copy()
             y = n.cross(x).normalized()
             q = Quaternion(y,self.yaw) @ Quaternion(x,self.pitch+(math.pi if self.axis_flip else 0)) @ Quaternion(n,self.twist) @ q
+            q = constrain_alignment_rotation(self, q)
             dest = point+n*self.offset
         return Matrix.Translation(dest) @ q.to_matrix().to_4x4() @ Matrix.Translation(-center)
 
@@ -2973,7 +3053,7 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
     def remember_settings(self, c):
         scene = c.scene
         values = {'normal_align_edit_'+name: getattr(self,name)
-                  for name in ('twist','offset','pitch','yaw','axis_flip','alignment')}
+                  for name in ('twist','offset','pitch','yaw','axis_flip','alignment','lock_rotation','lock_rotation_axes')}
         values.update({('normal_align_edit_flip' if self.face_drag else 'normal_align_v178_flip'): self.flip,
                        'normal_align_v178_heading': self.align_heading,
                        'normal_align_v178_axis': self.normal_axis,
@@ -6286,6 +6366,8 @@ def draw_object_alignment_settings(layout, scene):
     layout.prop(scene, 'normal_align_object_always_modifier', text='Always Add Modifier')
     if scene.normal_align_object_scale_commit == 'AUTO':
         layout.label(text='Existing modifiers may reevaluate after scaling.')
+    if scene.normal_align_object_scale_commit != 'KEEP':
+        layout.label(text='Linked duplicates keep the scale modifier.')
 
 
 class VIEW3D_PT_normal_align_object_settings(bpy.types.Panel):
@@ -6304,6 +6386,10 @@ class VIEW3D_PT_normal_align_object_settings(bpy.types.Panel):
         draw_flip_pivot(self.layout, context)
         self.layout.separator()
         draw_gizmo_size(self.layout, context)
+        self.layout.separator()
+        native_row = self.layout.row()
+        native_row.operator_context = 'INVOKE_DEFAULT'
+        native_row.operator('object.normal_align_native', text='Native', icon='ORIENTATION_LOCAL')
 
 
 class VIEW3D_PT_normal_align_edit_settings(bpy.types.Panel):
@@ -6469,13 +6555,10 @@ class VIEW3D_WST_normal_align(bpy.types.WorkSpaceTool):
         if context.region is None or context.region.type != 'TOOL_HEADER':
             draw_gizmo_size(layout, context)
         layout.label(text='v' + ADDON_VERSION)
-        native_row = layout.row()
-        native_row.operator_context = 'INVOKE_DEFAULT'
-        native_row.operator('object.normal_align_native', text='Native', icon='ORIENTATION_LOCAL')
         layout.prop(scene, 'normal_align_object_show_gizmo', text='Gizmo', toggle=True)
         layout.prop(scene, 'normal_align_object_combined', text='Combined', toggle=True)
         if scene.normal_align_object_combined:
-            layout.prop(scene, 'normal_align_object_transform_only', text='Transform Only', toggle=True)
+            layout.prop(scene, 'normal_align_object_transform_only', text='Transform', toggle=True)
             layout.prop(scene, 'normal_align_object_orientation', text='')
             draw_flip_pivot(layout, context)
             layout.prop(scene, 'normal_align_object_cage', text='Cage', toggle=True)
@@ -6500,6 +6583,7 @@ class VIEW3D_WST_normal_align(bpy.types.WorkSpaceTool):
             layout.prop(scene, 'normal_align_v178_mode', text='Target')
         alignment_prop = 'normal_align_object_face_alignment' if scene.normal_align_v178_grab == 'FACE' else 'normal_align_v112_alignment'
         layout.prop(scene, alignment_prop, text='Alignment')
+        draw_rotation_lock(layout, scene, 'normal_align_object_lock_rotation', 'normal_align_object_lock_rotation_axes')
         layout.popover(panel='VIEW3D_PT_normal_align_object_settings', text='Settings')
 
 
@@ -6544,6 +6628,7 @@ class VIEW3D_WST_normal_align_edit(bpy.types.WorkSpaceTool):
             draw_slide_tools(layout, scene)
             if not scene.normal_align_transform_only:
                 layout.prop(scene, 'normal_align_edit_alignment', text='Alignment')
+                draw_rotation_lock(layout, scene, 'normal_align_edit_lock_rotation', 'normal_align_edit_lock_rotation_axes')
             layout.popover(panel='VIEW3D_PT_normal_align_edit_settings',text='Settings')
         else:
             draw_edit_alignment_settings(layout, scene)
@@ -6711,8 +6796,8 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_lock_corners'))
     bpy.types.Scene.normal_align_object_scale_commit = EnumProperty(
         name='Scale Commit', items=[
-            ('AUTO', 'Auto Apply', 'Bake only the Normal Align transform on release, even with other modifiers; upstream geometry may change'),
-            ('SAFE', 'Safe Apply', 'Bake only when no other modifiers or shape keys require the final deformation'),
+            ('AUTO', 'Auto Apply', 'Bake only the Normal Align transform on release for single-user meshes, even with other modifiers; linked duplicates keep the modifier and upstream geometry may change'),
+            ('SAFE', 'Safe Apply', 'Bake only single-user meshes when no other modifiers or shape keys require the final deformation'),
             ('KEEP', 'Keep Modifier', 'Keep the final Normal Align Transform live and editable')],
         default='AUTO')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_scale_commit'))
@@ -6731,6 +6816,13 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_gizmo_orientation'))
     bpy.types.Scene.normal_align_edit_alignment=EnumProperty(name='Edit Alignment', items=EDIT_ALIGNMENT_ITEMS, default='SURFACE')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_alignment'))
+    for mode in ('object', 'edit'):
+        prop_name = 'normal_align_' + mode + '_lock_rotation'
+        setattr(bpy.types.Scene, prop_name, BoolProperty(name='Lock Rotation', default=False, description='Preserve rotation during surface snapping; manual gizmo rotation remains available'))
+        _registration_cleanup.append(lambda n=prop_name: delattr(bpy.types.Scene, n))
+        axes_name = prop_name + '_axes'
+        setattr(bpy.types.Scene, axes_name, BoolVectorProperty(name='Rotation Lock Axes', size=3, default=(True,True,True), description='Lock relative rotation on selected drag-start gizmo axes'))
+        _registration_cleanup.append(lambda n=axes_name: delattr(bpy.types.Scene, n))
     bpy.types.Scene.normal_align_snap_face_center=BoolProperty(name='Face Center Snap',description='Include face centers in Normal Align geometry snapping when the magnet is active',default=False)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_snap_face_center'))
     bpy.types.Scene.normal_align_edit_grab=EnumProperty(name='Grab Point',items=[('FACE_CENTER','Element Center','Use the vertex, edge midpoint or face center'),('SURFACE_POINT','Surface Point','Use the vertex or exact clicked point on an edge or face')],default='FACE_CENTER')
@@ -6765,7 +6857,7 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_auto_vertex_grab'))
     bpy.types.Scene.normal_align_v178_mode=EnumProperty(name='Normal Mode',items=TARGET_ITEMS,default='FACE')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_mode'))
-    bpy.types.Scene.normal_align_v112_alignment=EnumProperty(name='Alignment',items=[('PIVOT','Pivot + Grabbed Face','Snap the existing origin and align the grabbed face outward to the target normal'),('SURFACE','Surface + Face Edges','Align normals and actual face edges'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Match existing target axes by rotating the whole object') ],default='SURFACE')
+    bpy.types.Scene.normal_align_v112_alignment=EnumProperty(name='Alignment',items=[('PIVOT','Pivot + Grabbed Face','Snap the existing origin and align the grabbed face outward to the target normal'),('SURFACE','Surface + Face Edges','Align normals and actual face edges'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Match existing target axes by rotating the whole object'),('POSITION','Position Only','Snap to the target without changing rotation') ],default='SURFACE')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v112_alignment'))
     bpy.types.Scene.normal_align_v180_up_axis=EnumProperty(name='Up Axis',items=UP_AXIS_ITEMS,default='+Z')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v180_up_axis'))

@@ -87,38 +87,81 @@ def run():
     assert [m.name for m in ob.modifiers][:-1] == original_mods
     check_positions(evaluated_positions(ob), source, B @ B @ A)
 
-    # Plain mesh with UVs, custom normals and a shared duplicate: bake only
-    # the generated affine, leave the other user and original data intact.
+    # Alt+D equivalent: two objects sharing a local mesh. Both apply modes
+    # must retain the per-object stage and the exact same mesh datablock.
+    bpy.ops.mesh.primitive_cube_add()
+    ob = bpy.context.object
+    base = ob.data
+    base.normals_split_custom_set([(0, 0, 1)] * len(base.loops))
+    other = ob.copy()
+    bpy.context.collection.objects.link(other)
+    coords = [v.co.copy() for v in base.vertices]
+    uv = [item.uv.copy() for item in base.uv_layers.active.data]
+    for mode, expected in [('AUTO', A), ('SAFE', B @ A), ('KEEP', A @ B @ A)]:
+        drag = na.AffineDrag(ob)
+        drag.update(B if mode == 'SAFE' else A)
+        reason = drag.finish(commit_mode=mode)
+        assert (reason is None) == (mode == 'KEEP')
+        if reason is not None:
+            assert 'shared mesh' in reason
+        assert ob.data == base and other.data == base and base.users >= 2
+        assert len(ob.modifiers) == 1 and not other.modifiers
+        check_positions(evaluated_positions(ob), coords, expected)
+        check_positions(evaluated_positions(other), coords, Matrix.Identity(4))
+    saved = ob.modifiers[0].node_group
+    drag = na.AffineDrag(ob)
+    drag.update(B)
+    drag.finish(cancel=True, commit_mode='AUTO')
+    assert ob.modifiers[0].node_group == saved and ob.data == other.data
+    # A subsequent Alt+D duplicates the modifier too; changing its matrix
+    # must not mutate the existing object's node group or shared mesh.
+    third = ob.copy()
+    bpy.context.collection.objects.link(third)
+    assert third.data == base and third.modifiers[0].node_group == saved
+    drag = na.AffineDrag(third)
+    drag.update(B)
+    assert drag.finish(commit_mode='AUTO') is not None
+    assert third.modifiers[0].node_group != saved
+    check_positions(evaluated_positions(ob), coords, A @ B @ A)
+    check_positions(evaluated_positions(third), coords, B @ A @ B @ A)
+    # Base mesh edits remain linked across all three instances.
+    base.vertices[0].co.x += .15
+    base.update()
+    edited = [v.co.copy() for v in base.vertices]
+    check_positions(evaluated_positions(ob), edited, A @ B @ A)
+    check_positions(evaluated_positions(other), edited, Matrix.Identity(4))
+    check_positions(evaluated_positions(third), edited, B @ A @ B @ A)
+    assert base.has_custom_normals
+    assert all((u.uv - v).length < 1e-6 for u, v in zip(base.uv_layers.active.data, uv))
+    print('PASS: linked duplicates, all commit modes, repeat, cancellation and shared edits')
+
+    # Single-user mesh still auto-bakes with custom normals and UVs.
     bpy.ops.mesh.primitive_cube_add()
     ob = bpy.context.object
     base = ob.data
     base.normals_split_custom_set([(0, 0, 1)] * len(base.loops))
     original_normals = [Vector(n.vector) for n in base.corner_normals]
-    other = ob.copy()
-    bpy.context.collection.objects.link(other)
     coords = [v.co.copy() for v in base.vertices]
     uv = [item.uv.copy() for item in base.uv_layers.active.data]
     drag = na.AffineDrag(ob)
     drag.update(A)
-    assert drag.finish(apply_on_confirm=True) is None
-    assert not ob.modifiers and ob.data != base and other.data == base
-    assert all(v.co == p for v, p in zip(base.vertices, coords))
+    assert drag.finish(commit_mode='AUTO') is None
+    assert not ob.modifiers
     check_positions(evaluated_positions(ob), coords, A)
     assert ob.data.has_custom_normals
     normal_matrix = A.to_3x3().inverted().transposed()
     expected_normals = [(normal_matrix @ n).normalized() for n in original_normals]
     assert len(ob.data.corner_normals) == len(expected_normals)
     for normal, expected in zip(ob.data.corner_normals, expected_normals):
-        assert Vector(normal.vector).dot(expected) > 0.999, "Custom normal direction changed unexpectedly"
+        assert Vector(normal.vector).dot(expected) > 0.999, 'Custom normal direction changed unexpectedly'
     assert all((u.uv - v).length < 1e-6 for u, v in zip(ob.data.uv_layers.active.data, uv))
-    print('PASS: plain mesh auto-bake, custom normals, UVs and shared mesh isolation')
     current = ob.data
     drag = na.AffineDrag(ob)
     drag.update(B)
-    drag.finish(cancel=True, apply_on_confirm=True)
+    drag.finish(cancel=True, commit_mode='AUTO')
     assert not ob.modifiers and ob.data == current
     check_positions(evaluated_positions(ob), coords, A)
-    print('PASS: cancellation leaves baked mesh unchanged')
+    print('PASS: single-user mesh baking, custom normals, UVs and cancellation')
 
     # Auto Apply with upstream modifiers: apply only our matrix, not user modifiers.
     bpy.ops.mesh.primitive_cube_add()

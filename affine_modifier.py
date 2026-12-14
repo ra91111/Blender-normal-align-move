@@ -138,6 +138,12 @@ def bake_block_reason(obj, mod, allow_upstream=False):
         return 'shape keys need the final transform'
     if obj.data.library is not None or not getattr(obj.data, 'is_editable', True):
         return 'linked mesh data'
+    # Alt+D duplicates share a local Mesh datablock (library can be None).
+    # Baking to a private copy would silently break that link. Retain the
+    # per-object affine modifier instead. Ignore a fake user, which is not
+    # another actual mesh consumer; otherwise be conservative.
+    if obj.data.users - int(bool(obj.data.use_fake_user)) > 1:
+        return 'shared mesh data (linked duplicates preserved)'
     if obj.data.is_editmode:
         return 'mesh is in Edit Mode'
     return None
@@ -150,6 +156,7 @@ def bake_mesh_affine(obj, mod, matrix, allow_upstream=False):
     reevaluate differently when allow_upstream is enabled. It
     keeps UVs, topology and custom split normals on the original mesh layout.
     No nested bpy.ops undo step or mutation of shared mesh users.
+    Shared mesh data is never replaced; the modifier remains per object.
     Return a reason on failure, leaving the live modifier in place.
     """
     reason = bake_block_reason(obj, mod, allow_upstream=allow_upstream)
