@@ -19,7 +19,7 @@ from bpy.props import EnumProperty, FloatProperty, BoolProperty, FloatVectorProp
 from .affine_modifier import AffineDrag
 from .performance import DisplayCache, RepeatSnapCache, evaluated_ray_candidate, ray_intersects_bounds
 
-ADDON_VERSION = "2.0.73"
+ADDON_VERSION = "2.0.75"
 # Developer-only navigation diagnostics, disabled in public builds.
 _PROFILE_IDLE = False
 
@@ -6553,22 +6553,42 @@ class VIEW3D_WST_normal_align_edit(bpy.types.WorkSpaceTool):
 classes=(slide.MESH_OT_normal_align_slide_mode,slide.MESH_OT_normal_align_slide,OBJECT_OT_normal_align,OBJECT_OT_normal_align_native,OBJECT_OT_normal_align_face_anchor,OBJECT_OT_normal_align_flip_pivot,OBJECT_OT_normal_align_handle_transform,OBJECT_OT_normal_align_rotate,OBJECT_OT_normal_align_cage_scale,MESH_OT_normal_align_edit,MESH_OT_normal_align_axis_move,MESH_OT_normal_align_plane_move,MESH_OT_normal_align_shape_transform,MESH_OT_normal_align_duplicate_connected,VIEW3D_GT_normal_align_handle,VIEW3D_GT_normal_align_edit_handle,VIEW3D_GGT_normal_align_move,VIEW3D_GGT_normal_align_edit,VIEW3D_PT_normal_align_edit_settings,VIEW3D_PT_normal_align_object_settings,NORMALALIGN_Preferences)
 _registration_cleanup = []
 
+# Distinguish an unavailable private lookup from a successful lookup with no match.
+_TOOL_LOOKUP_UNAVAILABLE = object()
+
+
 def registered_workspace_tool(tool_cls):
-    """Find our exact toolbar ID in its own space and mode."""
-    from bl_ui.space_toolsystem_common import ToolSelectPanelHelper
-    panel = ToolSelectPanelHelper._tool_class_from_space_type(tool_cls.bl_space_type)
-    if panel is None:
-        return None
-    tools = panel._tools.get(tool_cls.bl_context_mode, ())
-    return next((item for item in panel._tools_flatten(tools)
-                 if getattr(item, 'idname', None) == tool_cls.bl_idname), None)
+    """Best-effort stale tool lookup; public registration is the fallback."""
+    try:
+        from bl_ui.space_toolsystem_common import ToolSelectPanelHelper
+        panel = ToolSelectPanelHelper._tool_class_from_space_type(tool_cls.bl_space_type)
+        if panel is None:
+            return _TOOL_LOOKUP_UNAVAILABLE
+        tools = panel._tools.get(tool_cls.bl_context_mode, ())
+        return next((item for item in panel._tools_flatten(tools)
+                     if getattr(item, 'idname', None) == tool_cls.bl_idname), None)
+    except (ImportError, AttributeError, TypeError, KeyError, RuntimeError, ValueError):
+        # Private Blender UI internals are not a requirement for a fresh install.
+        return _TOOL_LOOKUP_UNAVAILABLE
+
+
+def workspace_tool_matches(tool_cls, definition):
+    """Recognize our actual tool, including copied definitions on newer APIs."""
+    if definition is None or definition is _TOOL_LOOKUP_UNAVAILABLE:
+        return False
+    if definition is getattr(tool_cls, '_bl_tool', None):
+        return True
+    callback = getattr(tool_cls, 'draw_settings', None)
+    return (callback is not None
+            and getattr(definition, 'idname', None) == tool_cls.bl_idname
+            and getattr(definition, 'draw_settings', None) is callback)
 
 
 def register_workspace_tool(tool_cls):
     # Reloads can leave a ToolDef referring to an older Python class. Blender's
     # unregister_tool expects that exact definition, not the replacement class.
     stale = registered_workspace_tool(tool_cls)
-    if stale is not None:
+    if stale is not None and stale is not _TOOL_LOOKUP_UNAVAILABLE:
         owner = getattr(getattr(stale, 'draw_settings', None), '__module__', '')
         if owner != __name__:
             # Never steal a toolbar entry from a separately enabled add-on.
@@ -6579,16 +6599,48 @@ def register_workspace_tool(tool_cls):
                                    bl_context_mode=tool_cls.bl_context_mode,
                                    _bl_tool=stale)
         bpy.utils.unregister_tool(old_tool)
-        if registered_workspace_tool(tool_cls) is not None:
+        remaining = registered_workspace_tool(tool_cls)
+        if remaining is not None and remaining is not _TOOL_LOOKUP_UNAVAILABLE:
             raise RuntimeError('Normal Align could not remove a stale toolbar entry; restart Blender.')
-    bpy.utils.register_tool(tool_cls, after={'builtin.transform'}, separator=False, group=False)
+    previous_definition = getattr(tool_cls, '_bl_tool', None)
+    try:
+        bpy.utils.register_tool(tool_cls, after={'builtin.transform'}, separator=False, group=False)
+        current = registered_workspace_tool(tool_cls)
+        if current is _TOOL_LOOKUP_UNAVAILABLE:
+            return  # Trust the public API when introspection is unavailable.
+        if workspace_tool_matches(tool_cls, current):
+            # Keep the actual toolbar definition for the public unregister API.
+            if current is not getattr(tool_cls, '_bl_tool', None):
+                tool_cls._bl_tool = current
+            return
+        if current is None:
+            raise RuntimeError('Normal Align toolbar registration did not acquire its tool ID; restart Blender.')
+        # Never delete a foreign or replacement tool on an ambiguous result.
+        raise RuntimeError('Normal Align toolbar registration found an unrelated tool definition; restart Blender.')
+    except Exception:
+        # _register_impl has not yet recorded this tool's cleanup callback.
+        # Roll back a partially inserted tool here, without touching foreign IDs.
+        try:
+            current = registered_workspace_tool(tool_cls)
+            if workspace_tool_matches(tool_cls, current):
+                tool_cls._bl_tool = current
+                bpy.utils.unregister_tool(tool_cls)
+            elif (current is _TOOL_LOOKUP_UNAVAILABLE
+                  and getattr(tool_cls, '_bl_tool', None) is not previous_definition
+                  and getattr(tool_cls, '_bl_tool', None) is not None):
+                bpy.utils.unregister_tool(tool_cls)
+        except Exception as exc:
+            print('Normal Align toolbar rollback:', exc)
+        raise
 
 
 def unregister_workspace_tool(tool_cls):
-    # Use the actual registered class captured by the cleanup callback. Do not
-    # unregister a replacement tool installed by another registration cycle.
-    definition = getattr(tool_cls, '_bl_tool', None)
-    if definition is not None and registered_workspace_tool(tool_cls) is definition:
+    # Use the actual registered definition; never remove a known replacement.
+    current = registered_workspace_tool(tool_cls)
+    if current is _TOOL_LOOKUP_UNAVAILABLE:
+        bpy.utils.unregister_tool(tool_cls)
+    elif workspace_tool_matches(tool_cls, current):
+        tool_cls._bl_tool = current
         bpy.utils.unregister_tool(tool_cls)
 
 

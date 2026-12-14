@@ -6,7 +6,7 @@ Tests the actual Geometry Nodes graph, not interactive gizmo input.
 import importlib.util
 from pathlib import Path
 import bpy
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 
 spec = importlib.util.spec_from_file_location('na_affine_test', Path(__file__).with_name('affine_modifier.py'))
 na = importlib.util.module_from_spec(spec)
@@ -93,6 +93,7 @@ def run():
     ob = bpy.context.object
     base = ob.data
     base.normals_split_custom_set([(0, 0, 1)] * len(base.loops))
+    original_normals = [Vector(n.vector) for n in base.corner_normals]
     other = ob.copy()
     bpy.context.collection.objects.link(other)
     coords = [v.co.copy() for v in base.vertices]
@@ -104,6 +105,11 @@ def run():
     assert all(v.co == p for v, p in zip(base.vertices, coords))
     check_positions(evaluated_positions(ob), coords, A)
     assert ob.data.has_custom_normals
+    normal_matrix = A.to_3x3().inverted().transposed()
+    expected_normals = [(normal_matrix @ n).normalized() for n in original_normals]
+    assert len(ob.data.corner_normals) == len(expected_normals)
+    for normal, expected in zip(ob.data.corner_normals, expected_normals):
+        assert Vector(normal.vector).dot(expected) > 0.999, "Custom normal direction changed unexpectedly"
     assert all((u.uv - v).length < 1e-6 for u, v in zip(ob.data.uv_layers.active.data, uv))
     print('PASS: plain mesh auto-bake, custom normals, UVs and shared mesh isolation')
     current = ob.data

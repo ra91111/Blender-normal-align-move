@@ -1,4 +1,4 @@
-# Normal Align 2.0.73
+# Normal Align 2.0.75
 
 **Move, snap and align geometry with a combined transform gizmo.**
 
@@ -9,7 +9,7 @@ Normal Align combines surface placement in Object Mode with connected-island and
 
 ## Installation
 
-In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.73.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
+In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.75.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
 
 Open the 3D Viewport toolbar (`T`) and activate **Normal Align**, located near the Transform tool.
 

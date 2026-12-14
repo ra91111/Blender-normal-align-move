@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.75 — Toolbar registration rollback
+
+- Accept copied toolbar definitions when the tool ID and exact draw callback establish ownership.
+- Roll back partially inserted owned tools if registration fails before cleanup is registered.
+- Preserve foreign-tool and replacement protection and public API fallback.
+- Extend standalone regression simulations. Blender runtime verification remains outstanding.
+
+## 2.0.74 — Registration compatibility and audit cleanup
+
+- Guard private toolbar lookup against Blender API changes and fall back to public tool registration and cleanup.
+- Preserve duplicate-install ownership checks when the private lookup is available.
+- Update regression checklist and add standalone registration simulations.
+- Extend runtime checks for transformed custom corner normals.
+- Preserve Auto Apply as the default; modifier reevaluation on commit remains documented.
+- Blender runtime verification remains outstanding.
+
 ## 2.0.73 — Pinned modifier compatibility
 
 - Insert and reuse Normal Align Transform immediately before the Pin to Last modifier tail, including Smooth by Angle.

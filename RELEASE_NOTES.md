@@ -1,9 +1,9 @@
-## Normal Align v2.0.73 — Pinned Modifier Compatibility
+## Normal Align v2.0.75 — Toolbar Registration Reliability
 
-- Fix scaling with pinned final modifiers, including Smooth by Angle.
-- Insert/reuse Normal Align Transform immediately before the pinned tail.
-- Preserve existing modifiers, their order and pin states.
-- Support Auto Apply, Safe Apply and Keep Modifier on pinned stacks.
-- Preserve Always Add Modifier and cancellation.
+- Accept equivalent owned toolbar definitions without relying solely on Python object identity.
+- Roll back partially inserted toolbar entries when registration fails.
+- Preserve duplicate-install protection and public API fallback.
+- Extend registration regression simulations.
+- No changes to scaling, snapping, modifier handling or transformation functionality.
 
-Pinned modifiers evaluate after scaling; geometry-changing modifiers may reevaluate. Live Blender testing remains outstanding.
+Live Blender testing remains outstanding.
