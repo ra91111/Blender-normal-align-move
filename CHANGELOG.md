@@ -1,5 +1,56 @@
 # Changelog
 
+## 2.0.73 — Pinned modifier compatibility
+
+- Insert and reuse Normal Align Transform immediately before the Pin to Last modifier tail, including Smooth by Angle.
+- Preserve user modifier order and pin states during scaling, cancellation and Auto Apply.
+- Safe Apply and Keep Modifier retain their existing behavior.
+- Pinned modifiers evaluate after the affine stage; geometry-changing pinned modifiers may change the result.
+- Add pinned-stack regression tests; Blender runtime verification remains outstanding.
+
+## 2.0.72 — Object scale commit controls
+
+- Add Auto Apply (default), Safe Apply and Keep Modifier commit modes.
+- Add Always Add Modifier for all Combined gizmo and cage scale operations, off by default.
+- Auto Apply bakes only the generated affine into the base mesh even with upstream modifiers, which remain live and may reevaluate differently.
+- Keep safeguards for shape keys, linked meshes, children, constraints and unsuccessful bakes.
+- Preserve cancellation, shared mesh isolation and custom normals.
+- Blender runtime verification remains outstanding.
+
+## 2.0.71 — Seamless scale confirmation
+
+- Automatically bake the generated affine stage on confirmation for editable plain meshes without shape keys or other modifiers.
+- Remove the temporary Normal Align Transform modifier and unused generated node groups after successful baking.
+- Preserve mesh topology, UVs and custom corner normals; isolate shared data through a private copy.
+- Retain the live final modifier when baking would change modifier order, affect shape keys, or fails. Never apply user modifiers.
+- Preserve existing cancellation and face/cage anchoring.
+- Simulated transaction tests passed; Blender runtime and undo verification remain outstanding.
+
+## 2.0.70 — Transform Geometry API compatibility
+
+- Fix Object Mode oblique scaling on Blender builds that expose Transform Geometry mode as an input socket rather than an RNA property.
+- Support legacy Matrix mode and newer Mode menu sockets when creating and reusing generated modifiers.
+- Retain non-destructive post-stack scaling, existing modifiers, mesh data and cancellation behavior.
+- Static and simulated API tests passed; Blender runtime verification remains outstanding.
+
+## 2.0.69 — Non-destructive modifier-compatible scaling
+
+- Replace the private-mesh shear fallback with an automatic final Normal Align Transform Geometry Nodes modifier in Object Mode Auto / Face scaling.
+- Use a full anchored affine matrix on evaluated geometry; keep the original object transform and base mesh unchanged in the fallback.
+- Remove the upstream modifier-type whitelist and shape-key restriction. Existing modifiers remain live and in order.
+- Reuse an intact final generated modifier for subsequent oblique scaling; compose matrices from the drag-start state, not the previous mouse event.
+- Restore the previous modifier state and remembered contact when cancelling; leave native representable scaling and Edit Mode unchanged.
+- Retain safeguards for child hierarchies, locked transforms, constraints and stacks where a final modifier cannot be appended.
+- Blender runtime, evaluated shading and complex modifier-stack testing remain outstanding.
+
+## 2.0.68 — Live Subdivision Surface scaling
+
+- Permit Subdivision Surface modifiers in the exact Auto / Face Object Mode scaling fallback, including Catmull–Clark and Simple.
+- Apply the affine residual to the private base mesh; keep modifiers live and preserve their settings and order.
+- Retain custom-normal handling, grabbed-face and cage anchors, and cancellation behavior.
+- Keep restrictions on other active geometry modifiers, shape keys and child objects.
+- Static syntax, modifier-policy and subdivision-stencil mathematical tests passed; Blender runtime testing outstanding.
+
 ## 2.0.67 — Custom normal scaling support
 
 - Allow exact face-oriented Object Mode scaling on meshes with custom normals.

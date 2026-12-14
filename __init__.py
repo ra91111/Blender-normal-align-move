@@ -16,9 +16,10 @@ from mathutils import Vector, Quaternion, Matrix
 from bpy_extras import view3d_utils
 from bpy.props import EnumProperty, FloatProperty, BoolProperty, FloatVectorProperty, StringProperty, IntProperty
 
+from .affine_modifier import AffineDrag
 from .performance import DisplayCache, RepeatSnapCache, evaluated_ray_candidate, ray_intersects_bounds
 
-ADDON_VERSION = "2.0.67"
+ADDON_VERSION = "2.0.73"
 # Developer-only navigation diagnostics, disabled in public builds.
 _PROFILE_IDLE = False
 
@@ -5242,62 +5243,26 @@ def anchored_object_scale_basis(original, original_basis, pivot, world_scale):
     return result, skewed
 
 
-def exact_face_scale_parts(original, original_basis, pivot, world_scale):
-    """Split the requested face-frame affine scale into object TRS and mesh residual.
+def post_stack_face_scale(original, pivot, world_scale):
+    """Full world-space anchored affine map expressed in existing mesh space.
 
-    The residual is identity for representable transforms. For oblique axes,
-    move the object origin by the requested affine map, then express the
-    remaining linear deformation in mesh space. No local-axis approximation
-    enters the final world geometry.
+    Keep object TRS unchanged so upstream modifiers see the original object
+    transform (important for world-space modifiers such as Boolean and Mirror).
     """
-    result, skewed = anchored_object_scale_basis(original, original_basis, pivot, world_scale)
-    if not skewed:
-        return result, None
-    parent = original @ original_basis.inverted()
-    result.translation = parent.inverted() @ (pivot + world_scale @ (original.translation - pivot))
-    representable = (parent @ result).to_3x3()
-    residual = representable.inverted() @ world_scale @ original.to_3x3()
-    return result, residual
+    world_affine = (Matrix.Translation(pivot) @ world_scale.to_4x4()
+                    @ Matrix.Translation(-pivot))
+    return original.inverted() @ world_affine @ original
 
 
-def transform_face_anchor(stored, residual):
-    """Transform the saved local contact point, normal and heading with the mesh."""
+def transform_face_anchor(stored, affine):
+    """Transform saved evaluated-local contact and its frame."""
     if stored is None:
         return None
-    point = residual @ Vector(stored[:3])
-    normal = (residual.inverted().transposed() @ Vector(stored[3:6])).normalized()
-    tangent = (residual @ Vector(stored[6:9])).normalized()
+    linear = affine.to_3x3()
+    point = affine @ Vector(stored[:3])
+    normal = (linear.inverted().transposed() @ Vector(stored[3:6])).normalized()
+    tangent = (linear @ Vector(stored[6:9])).normalized()
     return list(point) + list(normal) + list(tangent)
-
-
-def capture_scale_corner_normals(mesh):
-    """Snapshot decoded corner normals before any mesh deformation."""
-    if not mesh.has_custom_normals:
-        return None
-    normals = tuple(tuple(n.vector) for n in mesh.corner_normals)
-    if len(normals) != len(mesh.loops):
-        raise ValueError('Cannot read all custom corner normals; mesh left unchanged')
-    return normals
-
-
-def transform_scale_corner_normals(normals, residual):
-    """Normals are covectors: transform from the original mesh, not last frame."""
-    normal_matrix = residual.inverted().transposed()
-    return [tuple((normal_matrix @ Vector(n)).normalized()) for n in normals]
-
-
-def exact_scale_block_reason(obj, mesh):
-    if mesh.shape_keys is not None:
-        return 'shape keys'
-    if obj.children:
-        return 'child objects'
-    # Normal-only modifiers can recompute shading without changing positions.
-    modifiers = [m.name for m in obj.modifiers
-                 if (m.show_viewport or m.show_render)
-                 and m.type not in {'WEIGHTED_NORMAL', 'NORMAL_EDIT'}]
-    if modifiers:
-        return 'geometry or other modifiers: ' + ', '.join(modifiers)
-    return None
 
 
 class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
@@ -5389,7 +5354,9 @@ class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
             return {'CANCELLED'}
         self.single = c.active_object if len(selected)==1 else None
         self.exact_face = object_face_scale_active(c)
-        self.mesh_states = {}
+        self.always_modifier = c.scene.normal_align_object_always_modifier
+        self.commit_mode = c.scene.normal_align_object_scale_commit
+        self.affine_states = {}
         self.flip_before = [(ob, copy_opposite_pivot(ob)) for ob,_,_ in self.originals]
         if self.single is not None and object_grabbed_face_frame(c) is not None and copy_opposite_pivot(self.single) is True:
             self.single[_OBJECT_PIVOT_FLIPPED] = list(self.single.matrix_world.inverted() @ gizmo_pivot)
@@ -5404,78 +5371,61 @@ class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
         self.area.header_text_set(None)
         self.area.tag_redraw()
 
-    def restore_scale_mesh(self, ob, state):
-        ob.data = state['original']
-        if state['anchor'] is not None:
-            ob[_OBJECT_FACE_ANCHOR] = state['anchor']
-        elif _OBJECT_FACE_ANCHOR in ob:
-            del ob[_OBJECT_FACE_ANCHOR]
-        restore_opposite_pivot(ob, state['flipped'])
-        state['active'] = False
-        _object_cage_projection_cache.clear()
-
-    def apply_scale_mesh(self, ob, residual):
-        state = self.mesh_states.get(ob.name)
-        if residual is None:
-            if state is not None and state['active']:
-                self.restore_scale_mesh(ob, state)
-            return
+    def apply_scale_modifier(self, ob, affine):
+        state = self.affine_states.get(ob.name)
         if state is None:
-            source = ob.data
             anchor = ob.get(_OBJECT_FACE_ANCHOR)
-            coords = None
-            if np is not None:
-                coords = np.empty(len(source.vertices)*3, dtype=np.float32)
-                source.vertices.foreach_get('co', coords)
-                coords = coords.reshape((-1,3))
-            normals = capture_scale_corner_normals(source)
-            state = {'original': source, 'copy': source.copy(), 'residual': Matrix.Identity(3),
-                     'anchor': list(anchor) if anchor is not None else None, 'flipped': copy_opposite_pivot(ob),
-                     'coords': coords, 'normals': normals, 'active': False}
-            self.mesh_states[ob.name] = state
-        mesh = state['copy']
-        # Always solve from the drag-start geometry; incremental transforms
-        # update geometric data while the saved coordinates avoid accumulated drift.
-        mesh.transform((residual @ state['residual'].inverted()).to_4x4())
-        state['residual'] = residual.copy()
-        if state['coords'] is not None:
-            mat = np.array([tuple(row) for row in residual], dtype=np.float64)
-            coords = (state['coords'] @ mat.T).astype(np.float32).reshape(-1)
-            mesh.vertices.foreach_set('co', coords)
-        mesh.update()
-        if state['normals'] is not None:
-            mesh.normals_split_custom_set(transform_scale_corner_normals(state['normals'], residual))
-            mesh.update()
-        if not state['active']:
-            ob.data = mesh
-            state['active'] = True
-        anchor = transform_face_anchor(state['anchor'], residual)
+            # Capture before creating the modifier so cancel can restore all
+            # object metadata, including a previously flipped pivot.
+            state = {'anchor': list(anchor) if anchor is not None else None,
+                     'flipped': copy_opposite_pivot(ob),
+                     'drag': AffineDrag(ob)}
+            self.affine_states[ob.name] = state
+        state['drag'].update(affine)
+        anchor = transform_face_anchor(state['anchor'], affine)
         if anchor is not None:
             ob[_OBJECT_FACE_ANCHOR] = anchor
         if isinstance(state['flipped'], list):
-            ob[_OBJECT_PIVOT_FLIPPED] = list(residual @ Vector(state['flipped']))
+            ob[_OBJECT_PIVOT_FLIPPED] = list(affine @ Vector(state['flipped']))
         _object_cage_projection_cache.clear()
 
-    def finish_scale_meshes(self, cancel=False):
-        for ob,_,_ in self.originals:
-            state = self.mesh_states.get(ob.name)
-            if state is None:
-                continue
-            if cancel and state['active']:
-                self.restore_scale_mesh(ob, state)
-            if not state['active'] and state['copy'].users == 0:
-                bpy.data.meshes.remove(state['copy'])
-        self.mesh_states.clear()
+    def finish_scale_modifiers(self, cancel=False):
+        retained = []
+        try:
+            for ob, _, _ in self.originals:
+                state = self.affine_states.get(ob.name)
+                if state is None:
+                    continue
+                if cancel:
+                    try:
+                        state['drag'].finish(cancel=True)
+                    finally:
+                        if state['anchor'] is not None:
+                            ob[_OBJECT_FACE_ANCHOR] = state['anchor']
+                        elif _OBJECT_FACE_ANCHOR in ob:
+                            del ob[_OBJECT_FACE_ANCHOR]
+                        restore_opposite_pivot(ob, state['flipped'])
+                else:
+                    reason = state['drag'].finish(commit_mode=self.commit_mode)
+                    if reason:
+                        retained.append(ob.name + ': ' + reason)
+        finally:
+            _object_cage_projection_cache.clear()
+            self.affine_states.clear()
+        if retained:
+            self.report({'INFO'}, 'Normal Align Transform kept to preserve result: ' + '; '.join(retained))
 
     def cancel(self,c):
         try:
-            self.finish_scale_meshes(cancel=True)
-            for ob,value in self.flip_before:
-                restore_opposite_pivot(ob, value)
-            for ob,_,basis in self.originals:
-                ob.matrix_basis = basis
+            self.finish_scale_modifiers(cancel=True)
         finally:
-            self.cleanup()
+            try:
+                for ob,value in self.flip_before:
+                    restore_opposite_pivot(ob, value)
+                for ob,_,basis in self.originals:
+                    ob.matrix_basis = basis
+            finally:
+                self.cleanup()
 
     def grip_parameters(self,e):
         xy = Vector((e.mouse_x-self.region.x,e.mouse_y-self.region.y))
@@ -5522,33 +5472,37 @@ class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
         scale = Matrix.Diagonal(Vector(shape_scale_factors(self.axis,*factors)))
         world_scale = self.basis @ scale @ self.basis.transposed()
         approximate = False
-        mesh_deformed = False
+        modifier_scaled = False
         pending = []
         for ob,original,original_basis in self.originals:
-            residual = None
-            if self.exact_face:
-                result,residual = exact_face_scale_parts(original,original_basis,self.pivot,world_scale)
-                if residual is not None:
-                    state = self.mesh_states.get(ob.name)
-                    source = state['original'] if state is not None else ob.data
-                    reason = exact_scale_block_reason(ob, source)
-                    if reason is not None:
-                        self.blocked = True
-                        self.block_reason = 'Exact face scale blocked on '+ob.name+': '+reason+'; use Local, compatible Link XY or Edit Mode'
-                        self.area.header_text_set('Normal Align | '+self.block_reason)
-                        return
-                    mesh_deformed = True
-            else:
-                result,skewed = anchored_object_scale_basis(original,original_basis,self.pivot,world_scale)
+            affine = None
+            result, skewed = anchored_object_scale_basis(original,original_basis,self.pivot,world_scale)
+            if self.always_modifier or ob.name in self.affine_states or (self.exact_face and skewed):
+                # Once the drag has entered the post-stack path, keep it there
+                # until release to avoid changing upstream modifier evaluation.
+                if ob.children:
+                    self.blocked = True
+                    self.block_reason = ('Post-stack scaling leaves children stationary: '
+                                         + ob.name + '; disable Always Add Modifier or use Edit Mode')
+                    self.area.header_text_set('Normal Align | '+self.block_reason)
+                    return
+                result = original_basis
+                affine = post_stack_face_scale(original,self.pivot,world_scale)
+                modifier_scaled = True
+            elif not self.exact_face:
                 approximate |= skewed
-            pending.append((ob,result,residual))
-        for ob,result,residual in pending:
-            if self.exact_face:
-                self.apply_scale_mesh(ob,residual)
-            ob.matrix_basis = result
+            pending.append((ob,result,affine))
+        for ob,result,affine in pending:
+            if affine is not None:
+                # Restore the original object basis first if this drag began
+                # with a representable object-scale operation.
+                ob.matrix_basis = result
+                self.apply_scale_modifier(ob,affine)
+            else:
+                ob.matrix_basis = result
         self.last = factors
         self.changed = True
-        suffix = ' | Exact face axes (private mesh)' if mesh_deformed else (' | Oblique scale approximation (no shear)' if approximate else ' | Exact axes')
+        suffix = ' | Exact axes (post-stack modifier)' if modifier_scaled else (' | Oblique scale approximation (no shear)' if approximate else ' | Exact axes')
         mode = 'XYZ Free Corner' if self.axis == 'XYZ' else self.axis
         self.area.header_text_set('Normal Align | Anchored Scale '+mode+' | '+' / '.join('%.3f' % v for v in values) + suffix + ' | Release: confirm | Esc: cancel')
         self.area.tag_redraw()
@@ -5565,7 +5519,7 @@ class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
                     if self.blocked:
                         self.report({'WARNING'}, self.block_reason)
                     self.cancel(c); return {'CANCELLED'}
-                self.finish_scale_meshes(); self.cleanup(); return {'FINISHED'}
+                self.finish_scale_modifiers(); self.cleanup(); return {'FINISHED'}
             return {'RUNNING_MODAL'}
         except Exception as exc:
             try: self.cancel(c)
@@ -6327,6 +6281,11 @@ def draw_object_alignment_settings(layout, scene):
     if scene.normal_align_v178_grab == 'FACE':
         layout.label(text='Vertex near cursor; otherwise face center.' if scene.normal_align_object_auto_vertex_grab else 'Face center contact; origin unchanged.')
     layout.label(text='Release, then F9 to adjust the last alignment.')
+    layout.separator()
+    layout.prop(scene, 'normal_align_object_scale_commit', text='Scale Commit')
+    layout.prop(scene, 'normal_align_object_always_modifier', text='Always Add Modifier')
+    if scene.normal_align_object_scale_commit == 'AUTO':
+        layout.label(text='Existing modifiers may reevaluate after scaling.')
 
 
 class VIEW3D_PT_normal_align_object_settings(bpy.types.Panel):
@@ -6698,6 +6657,16 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_link_xy'))
     bpy.types.Scene.normal_align_object_lock_corners=BoolProperty(name='Lock Corners',description='Lock corner grips to uniform XYZ scaling; otherwise drag freely in the view plane with independent XYZ factors. The opposite corner stays fixed',default=False,update=redraw_gizmo_viewports)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_lock_corners'))
+    bpy.types.Scene.normal_align_object_scale_commit = EnumProperty(
+        name='Scale Commit', items=[
+            ('AUTO', 'Auto Apply', 'Bake only the Normal Align transform on release, even with other modifiers; upstream geometry may change'),
+            ('SAFE', 'Safe Apply', 'Bake only when no other modifiers or shape keys require the final deformation'),
+            ('KEEP', 'Keep Modifier', 'Keep the final Normal Align Transform live and editable')],
+        default='AUTO')
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_scale_commit'))
+    bpy.types.Scene.normal_align_object_always_modifier = BoolProperty(
+        name='Always Add Modifier', description='Use Normal Align Transform for every Combined or Cage scale, even when ordinary object scaling is exact; reuse the last unpinned stage', default=False)
+    _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_always_modifier'))
     bpy.types.Scene.normal_align_edit_show_gizmo=BoolProperty(name='Transform Gizmo', description='Show move, rotate, scale and center alignment handles independently of the scale cage', default=True, update=redraw_edit_orientation)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_show_gizmo'))
     bpy.types.Scene.normal_align_edit_scale_cage=BoolProperty(name='Scale Cage', description='Show oriented bounds and two-axis scale grips around the affected mesh', default=False, update=redraw_edit_orientation)
