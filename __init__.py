@@ -7457,7 +7457,7 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_axis_flip'))
     bpy.types.Scene.normal_align_edit_flip=BoolProperty(name='Oppose Grabbed Normal',default=True,description='Align the grabbed element normal toward the target surface')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_flip'))
-    bpy.types.Scene.normal_align_v178_grab=EnumProperty(name='Source Grab',items=GRAB_ITEMS,default='FACE',update=redraw_gizmo_viewports)
+    bpy.types.Scene.normal_align_v178_grab=EnumProperty(name='Source Grab',items=GRAB_ITEMS,default='ORIGIN',update=redraw_gizmo_viewports)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_grab'))
     bpy.types.Scene.normal_align_object_box_opposite = BoolProperty(
         name='Opposite Face', default=False,
