@@ -1147,12 +1147,8 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         if self.pivot_drag:
             # Reuse the displayed pivot without silently switching source mode.
             if face_frame is None:
-                if self.grab != 'ORIGIN':
-                    message = ('Pick geometry in the selected Grab mode first' if c.scene.normal_align_object_combined
-                               else 'Enable Combined or choose Object Origin for center-ring placement')
-                    self.report({'INFO'}, message)
-                    self.finish_overlay(c)
-                    return {'CANCELLED'}
+                # Without a remembered contact, drag from the object origin.
+                # Keep the selected Grab mode for subsequent geometry picks.
                 face_frame = object_origin_frame(c.active_object, self.up_axis)
                 if face_frame is None:
                     self.report({'WARNING'}, 'No usable object transform')
