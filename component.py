@@ -658,6 +658,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
         self.redo_ready=False
         self.aligned_move=False; self.aligned_rotation=(1,0,0,0)
         self._align_target_warned=False
+        self._oppose_normals_override=None
         self._last_surface_contact=None
         self._alignment_redo_state=None
         self.local_surface=None
@@ -938,6 +939,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
         normal,tangent,basis,kind=self.align_source
         scene=c.scene; anchor=Vector(self.aligned_anchor)
         flip=scene.normal_align_edit_flip if kind!='PIVOT' else scene.normal_align_v178_flip
+        if self._oppose_normals_override is not None: flip=self._oppose_normals_override
         if n.length_squared<1e-12: n=-normal if flip else normal.copy()
         # Share the original alignment implementation, including every mode,
         # heading, normal direction, offset and manual rotation adjustment.
@@ -1157,6 +1159,14 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
             if self.preview.failed:
                 self.cancel(c); self.report({'WARNING'},'GPU preview failed; use the native transform tool'); return {'CANCELLED'}
             if self.soft_enabled and e.type in {'WHEELUPMOUSE','WHEELDOWNMOUSE','PAGEUP','PAGEDOWN'} and e.value=='PRESS': self.resize_radius(c,e)
+            elif e.type=='X' and e.alt:
+                if e.value=='PRESS' and not getattr(e,'is_repeat',False) and self.surface_align_enabled(c):
+                    scene=c.scene
+                    if scene.normal_align_edit_alignment!='POSITION' and not (scene.normal_align_edit_lock_rotation and all(scene.normal_align_edit_lock_rotation_axes)):
+                        flip=self._oppose_normals_override
+                        if flip is None: flip=scene.normal_align_v178_flip if self.align_source[3]=='PIVOT' else scene.normal_align_edit_flip
+                        self._oppose_normals_override=not flip
+                        self._last_update_state=None; self.update(c,e)
             elif e.type in {'X','Y','Z'} and e.value=='PRESS' and not self.from_handle:
                 requested=''.join(a for a in 'XYZ' if a!=e.type) if e.shift and self.operation!='ROTATE' else e.type
                 self.axes='FREE' if self.axes==requested else requested
