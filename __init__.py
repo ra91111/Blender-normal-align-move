@@ -578,7 +578,8 @@ def migrate_object_settings(scene):
     if scene.normal_align_v178_grab not in {'FACE', 'BOUNDS'}:
         for name in ('alignment','flip','pitch','yaw','twist','offset','axis_flip'):
             old = 'normal_align_v112_alignment' if name == 'alignment' else 'normal_align_v178_' + name
-            setattr(scene, 'normal_align_object_face_' + name, getattr(scene, old))
+            if scene.is_property_set(old) and not scene.is_property_set('normal_align_object_face_' + name):
+                setattr(scene, 'normal_align_object_face_' + name, getattr(scene, old))
     scene[_OBJECT_SETTINGS_MIGRATED] = True
 
 
@@ -7497,13 +7498,13 @@ def _register_impl():
     bpy.types.Scene.normal_align_v178_offset=FloatProperty(name='Surface Offset',subtype='DISTANCE',default=0)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_offset'))
     for name, prop in (
-        ('alignment', EnumProperty(name='Alignment', items=EDIT_ALIGNMENT_ITEMS, default='SURFACE')),
+        ('alignment', EnumProperty(name='Alignment', items=EDIT_ALIGNMENT_ITEMS, default='PIVOT')),
         ('flip', BoolProperty(name='Oppose Normals', default=True)),
         ('twist', FloatProperty(name='Twist', subtype='ANGLE', default=0)),
         ('offset', FloatProperty(name='Surface Offset', subtype='DISTANCE', default=0)),
         ('pitch', FloatProperty(name='Up / Down', subtype='ANGLE', default=0)),
         ('yaw', FloatProperty(name='Left / Right', subtype='ANGLE', default=0)),
-        ('axis_flip', BoolProperty(name='Opposite Contact (X)', default=False)),
+        ('axis_flip', BoolProperty(name='Opposite Contact (X)', default=True)),
     ):
         prop_name = 'normal_align_object_face_' + name
         setattr(bpy.types.Scene, prop_name, prop)
