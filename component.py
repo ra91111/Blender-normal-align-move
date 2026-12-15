@@ -19,7 +19,7 @@ from .performance import evaluated_ray_candidate, ray_intersects_bounds
 from .preview_resources import VisibilitySnapshot, restore_visibility, acquire_matcap, release_matcap
 from . import EDIT_ALIGNMENT_ITEMS, AXIS_ITEMS as ALIGN_AXIS_ITEMS, UP_AXIS_ITEMS, WORLD_AXIS_ITEMS
 
-VERSION = '2.0.86'
+VERSION = '2.0.87'
 _active = {}
 _shader = None
 _slide_shader = None
@@ -582,7 +582,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
     offset: FloatProperty(name='Surface Offset', subtype='DISTANCE', default=0)
     pitch: FloatProperty(name='Up / Down', subtype='ANGLE', default=0)
     yaw: FloatProperty(name='Left / Right', subtype='ANGLE', default=0)
-    axis_flip: BoolProperty(name='Flip Axis 180°', default=False)
+    axis_flip: BoolProperty(name='Opposite Contact (X)', default=False)
     normal_axis: EnumProperty(name='Source Normal Axis', items=ALIGN_AXIS_ITEMS, default='AUTO')
     up_axis: EnumProperty(name='Up Axis', items=UP_AXIS_ITEMS, default='+Z')
     world_axis: EnumProperty(name='World Heading Axis', items=WORLD_AXIS_ITEMS, default='+X')
@@ -889,6 +889,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
                 if candidates:
                     v=max(candidates,key=lambda v:abs(v.dot(tangent)))
                     tangent=v if v.dot(tangent)>=0 else -v
+        self.redo_bounds = (0.0,) * 24
         if c.scene.normal_align_edit_grab == 'BOUNDS':
             from . import edit_bounds_contact
             contact=edit_bounds_contact(snapshots,mat,self.region,self.rv,(self.start.x+self.region.x,self.start.y+self.region.y),normal,
@@ -896,6 +897,11 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
             if contact is not None:
                 (anchor,normal,tangent),self.redo_bounds=contact
                 kind='BOUNDS'
+        if kind != 'BOUNDS':
+            from . import edit_grab_box, box_corners
+            box = edit_grab_box(snapshots, mat)
+            if box is not None:
+                self.redo_bounds = tuple(v for pt in box_corners(*box) for v in pt)
         self.aligned_anchor=anchor
         self.align_source=(normal,tangent,mat.to_quaternion().normalized(),kind)
         self.rotation_lock_basis=self.basis.to_quaternion().normalized()

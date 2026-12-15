@@ -1,10 +1,9 @@
-# Normal Align v2.0.86
+# Normal Align v2.0.87
 
-## 2.0.86 — Opposite Contact Alignment Fix
+## 2.0.87 — Opposite Contact for All Grab Modes
 
-- Resolve X / Opposite Contact before calculating Bounding Box alignment rather than applying a target-space half turn afterward.
-- Preserve the selected normal and heading strategy in Pivot + Grabbed Face, Surface + Face Edges and Auto Axis modes.
-- Reverse the signed axis for explicit Local Axis, Local Up and World Axis modes while retaining their heading strategy. Preserve exact Match Target XYZ orientation and Position Only/full-lock behavior.
-- Apply the same correction in Object Mode, Edit Mode, Fast Transform and F9 redo. Maintain the frozen source frame, bounds support, surface offsets, and separate manual rotation adjustments.
-- Rename the Bounding Box alignment checkbox to Opposite Contact (X); retain legacy X flip for other grab modes.
-- Add 3 regression tests, including 576 simulated preset/contact/lock scenarios with Object/Edit parity. All 55 static tests passed. Live Blender verification remains pending.
+- Extend the 2.0.86 source-space alignment fix to Surface Point, Vertex, Object Origin and Face grabs, removing the remaining post-alignment X half-turn.
+- Preserve the selected normal, heading and signed-axis alignment strategy, including exact Match Target XYZ and Position Only/full-lock behavior.
+- Use Opposite Contact (X) consistently in Settings and F9. Retain the independent Bounding Box Opposite Face toggle and manual pitch/yaw and Z quarter-turn behavior.
+- Preserve evaluated mesh support for Object Mode. Capture moved geometry bounds once at Edit Mode drag initialization for opposite-contact support, including Fast Transform and F9. Irregular geometry may have a gap relative to its bounds. Fast Transform axis-constraint shortcuts and explicit vertex translation-only snapping remain unchanged.
+- Replace the legacy half-turn regression expectation and add 576 simulated non-box preset/lock scenarios, checking actual mesh support, Edit Mode bounds support and orientation. All 56 static tests passed; Blender runtime verification remains pending.

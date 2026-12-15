@@ -87,3 +87,9 @@ Optional headless Geometry Nodes regression test (not a gizmo interaction test):
 - In Object and Edit Mode, grab an asymmetric box on each side. Toggle Opposite Face before dragging, then toggle X during the drag and F9 afterward. Cycle all seven alignment presets.
 - Verify exact target XYZ remains exact; explicit signed axis modes reverse the signed axis while preserving heading. Position Only and full lock preserve orientation.
 - Check offset/contact, Z quarter-turn (Object Mode), partial locks, Fast Transform, repeated X, cancel and undo. Compare with non-box legacy flip.
+
+## 2.0.87 Opposite Contact — all grab modes
+
+- In Object Mode repeat the asymmetric prop placement with Surface Point, Vertex, Object Origin and Face; toggle X and cycle all seven presets in F9. Check each contact, heading, signed local axis, exact Match Target XYZ, Position Only and full locks.
+- Check normal placement after toggling X off, manual pitch/yaw, Z quarter-turn and Surface Offset. Verify Bounding Box and its independent Opposite Face toggle still work.
+- Repeat in Edit Mode and Fast Transform via Settings and F9. Check edge and vertex alignment, vertex translation-only behavior, and original Fast Transform axis constraints. The frozen selection bounds may leave a gap on irregular geometry; measure drag startup on dense selections.

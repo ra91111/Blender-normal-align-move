@@ -24,6 +24,7 @@ class V:
     def __sub__(self,o): return V(self.a-V(o).a)
     def __mul__(self,o): return V(self.a*o)
     def __neg__(self): return V(-self.a)
+    def __truediv__(self,o): return V(self.a/o)
     def rotation_difference(self,o):
         a,b=self.normalized().a,V(o).normalized().a
         cross=np.cross(a,b); length=np.linalg.norm(cross)
@@ -64,12 +65,12 @@ class Q:
         q=Q();q.r=self.r*o.r;return q
     def to_matrix(self):return M(self.r.as_matrix())
 source=ast.parse(Path(__file__).with_name('__init__.py').read_text())
-funcs=[n for n in source.body if isinstance(n,ast.FunctionDef) and n.name in {'position_only_alignment','surface_twist_locked','normal_only_alignment_rotation','box_ray_face','box_contact_face','box_face_frame','box_corners','bounding_box_grab','edit_bounds_contact','object_flip_support_offset','position_only_delta','edit_bounds_support','edge_frame','opposite_box_frame','opposite_signed_axis','axis_surface_rotation','world_surface_rotation','projected_world_axis'}]
+funcs=[n for n in source.body if isinstance(n,ast.FunctionDef) and n.name in {'position_only_alignment','surface_twist_locked','normal_only_alignment_rotation','box_ray_face','box_contact_face','box_face_frame','box_corners','bounding_box_grab','edit_bounds_contact','object_flip_support_offset','mesh_contact_minimum','flipped_mesh_contact_offset','position_only_delta','edit_bounds_support','edge_frame','opposite_box_frame','opposite_signed_axis','axis_surface_rotation','world_surface_rotation','projected_world_axis'}]
 cls=next(n for n in source.body if isinstance(n,ast.ClassDef) and n.name=='OBJECT_OT_normal_align')
 funcs.extend(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name in {'apply_alignment','quarter_rotation'})
 cls=next(n for n in source.body if isinstance(n,ast.ClassDef) and n.name=='MESH_OT_normal_align_edit')
 funcs.extend(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='alignment_transform')
-env={'Vector':V,'Matrix':M,'Quaternion':Q,'math':math,'constrain_alignment_rotation':lambda self,q:q}
+env={'Vector':V,'Matrix':M,'Quaternion':Q,'math':math,'np':None,'constrain_alignment_rotation':lambda self,q:q}
 exec(compile(ast.Module(body=funcs,type_ignores=[]),'__init__.py','exec'),env)
 class TestBounds(unittest.TestCase):
     def test_six_ray_faces(self):
@@ -231,8 +232,51 @@ class TestBounds(unittest.TestCase):
         ob=NS();env['apply_alignment'](op,None,ob)
         np.testing.assert_allclose(ob.matrix_world.a[:3,:3]@np.array([1.,0,0]),[1,0,0],atol=1e-10)
         np.testing.assert_allclose(ob.matrix_world.a[:3,:3]@np.array([0.,0,-1]),[0,0,1],atol=1e-10)
-    def test_non_box_x_retains_legacy_half_turn(self):
-        op=NS(grab='FACE',flip_bounds_valid=True,axis_flip=True,target_normal=(0,0,1),target_tangent=(1,0,0),pitch=0.,yaw=0.)
-        q=env['quarter_rotation'](op)
-        np.testing.assert_allclose(q.r.apply([0,0,1]),[0,0,-1],atol=1e-10)
+    def test_x_never_adds_post_alignment_half_turn(self):
+        for grab in ('SURFACE','FACE','VERTEX','ORIGIN','BOUNDS'):
+            op=NS(grab=grab,flip_bounds_valid=True,axis_flip=True,target_normal=(0,0,1),target_tangent=(1,0,0),pitch=.2,yaw=-.3)
+            q=env['quarter_rotation'](op)
+            expected=Rotation.from_rotvec([0,-.3,0])*Rotation.from_rotvec([.2,0,0])
+            np.testing.assert_allclose(q.r.as_matrix(),expected.as_matrix(),atol=1e-10)
+    def test_non_box_opposite_contact_all_presets(self):
+        rng=np.random.default_rng(87)
+        corners=np.array(list(itertools.product((-1,2),(-2,1),(-.5,4))))
+        # An asymmetric mesh whose support differs from its AABB.
+        verts=np.array([[-1,-2,-.5],[2,1,4],[-1,1,1],[1,-2,2],[.4,.2,3]])
+        evaluated=NS(data=NS(vertices=[NS(co=V(v)) for v in verts]))
+        context=NS(evaluated_depsgraph_get=lambda:None)
+        modes=[('PIVOT','AUTO'),('SURFACE','AUTO'),('AXIS','AUTO'),('AXIS','+X'),('AXIS','-Y'),('UPRIGHT','+Z'),('WORLD','-Z'),('LOCAL','AUTO'),('POSITION','AUTO')]
+        for grab in ('SURFACE','FACE','VERTEX','ORIGIN'):
+            for mode,axis in modes:
+                for locked in (False,True):
+                    for _ in range(8):
+                        frame=Rotation.random(random_state=rng).as_matrix();m=np.eye(4);m[:3,:3]=frame@np.diag([.8,2,1.3]);m[:3,3]=rng.normal(size=3)
+                        target_rot=Rotation.random(random_state=rng);tframe=target_rot.as_matrix();tn=tframe[:,2];tt=tframe[:,0];target=rng.normal(size=3);offset=.13
+                        anchor=m[:3,3] if grab=='ORIGIN' else (m@np.array([.2,.3,4,1]))[:3]
+                        sn=frame[:,2];st=frame[:,0]
+                        common=dict(alignment=mode,normal_axis=axis,up_axis=axis if axis!='AUTO' else '+Z',world_axis='+X',lock_rotation=locked,lock_rotation_axes=(True,True,True),flip=True,align_heading=True,twist=0.,pitch=0.,yaw=0.,axis_flip=True,offset=offset)
+                        tq=np.roll(target_rot.as_quat(),1);sq=np.roll(Rotation.from_matrix(frame).as_quat(),1)
+                        op=NS(**common,original=m.ravel(),grab=grab,source_point=anchor,source_normal=sn,source_tangent=st,target_point=target,target_normal=tn,target_tangent=tt,target_rotation=tq,snap_spin=0.,flip_bounds_valid=True,flip_bounds=corners.ravel())
+                        op.quarter_rotation=lambda:env['quarter_rotation'](op)
+                        ob=NS(evaluated_get=lambda dg:evaluated);env['apply_alignment'](op,context,ob);out=ob.matrix_world.a
+                        oldworld=corners@m[:3,:3].T+m[:3,3]
+                        edit=NS(**common,redo_center=anchor,redo_normal=sn,redo_tangent=st,redo_basis=sq,redo_snapped=True,redo_vertex_position=False,redo_source_kind=grab,redo_bounds=oldworld.ravel(),free_delta=(0,0,0),redo_target_point=target,redo_target_normal=tn,redo_target_tangent=tt,redo_target_basis=tq)
+                        transform=env['alignment_transform'](edit).a
+                        np.testing.assert_allclose(out[:3,:3],(transform@m)[:3,:3],atol=1e-10)
+                        result=out[:3,:3]/np.linalg.norm(out[:3,:3],axis=0)
+                        if locked or mode=='POSITION':
+                            np.testing.assert_allclose(result,frame,atol=1e-10)
+                            np.testing.assert_allclose((out@np.linalg.inv(m)@np.r_[anchor,1])[:3],target+tn*offset,atol=1e-10)
+                            continue
+                        world=verts@out[:3,:3].T+out[:3,3]
+                        self.assertAlmostEqual(float(((world-target)@tn).min()),offset,places=10)
+                        newworld=oldworld@transform[:3,:3].T+transform[:3,3]
+                        self.assertAlmostEqual(float(((newworld-target)@tn).min()),offset,places=10)
+                        if mode=='LOCAL': np.testing.assert_allclose(result,tframe,atol=1e-10)
+                        elif mode in ('PIVOT','SURFACE') or (mode=='AXIS' and axis=='AUTO'):
+                            np.testing.assert_allclose(result[:,2],tn,atol=1e-10)
+                            if mode!='PIVOT': np.testing.assert_allclose(result[:,0],tt,atol=1e-10)
+                        else:
+                            idx='XYZ'.index(axis[-1]);sign=1 if axis[0]=='-' else -1
+                            np.testing.assert_allclose(result[:,idx]*sign,tn*(-1 if mode=='AXIS' else 1),atol=1e-10)
 if __name__=='__main__':unittest.main()

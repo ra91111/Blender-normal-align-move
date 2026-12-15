@@ -1,4 +1,4 @@
-# Normal Align 2.0.86
+# Normal Align 2.0.87
 
 ![Normal Align — Move, Snap, Align to Surface](docs/assets/featured-image.png)
 
@@ -15,7 +15,7 @@ Choose **Alignment → Position Only** or enable **Lock Rotation** with all thre
 
 ## Installation
 
-In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.86.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Normal Align now checks for known conflicting registrations before enabling. Restart Blender if an earlier installation failed partway through registration.
+In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.87.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Normal Align now checks for known conflicting registrations before enabling. Restart Blender if an earlier installation failed partway through registration.
 
 Open the 3D Viewport toolbar (`T`) and activate **Normal Align**, located near the Transform tool.
 
@@ -27,7 +27,7 @@ The large white view-axis rotation ring is omitted in both modes. The three colo
 
 ## Shared alignment settings
 
-Both Object and Edit Mode expose **Alignment** and **Settings** in the Normal Align tool header. Settings and F9 after a successful custom surface alignment use the same order: alignment preset, relevant axes, Align Surface Heading, Oppose Normals, Twist, Surface Offset, Up / Down, Left / Right, and Opposite Contact (X) for Bounding Box grabs (Flip Axis 180° for other grabs). Fast Component Transform also supports these F9 controls. Free movement and vertex-only snapping retain their own relevant controls. Native Move remains Blender’s own operator.
+Both Object and Edit Mode expose **Alignment** and **Settings** in the Normal Align tool header. Settings and F9 after a successful custom surface alignment use the same order: alignment preset, relevant axes, Align Surface Heading, Oppose Normals, Twist, Surface Offset, Up / Down, Left / Right, and Opposite Contact (X) for every grab mode. Fast Component Transform also supports these F9 controls. Free movement and vertex-only snapping retain their own relevant controls. Native Move remains Blender’s own operator.
 
 ## Object Mode
 
@@ -45,7 +45,7 @@ The Grab and Target tool-header dropdowns use compact widths; the Settings popov
 
 **X — Opposite Contact (Bounding Box):** while placing a bounding box, X (or the F9 Opposite Contact checkbox) switches the frozen source face before solving alignment. Face-based and Auto Axis modes align the opposite outward normal, preserving the selected heading strategy. Explicit Local Axis, Local Up and World Axis modes reverse the selected signed axis while retaining their heading strategy. Match Target XYZ retains its exact target orientation; it cannot simultaneously perform an additional 180° rotation. Position Only and full rotation locks retain orientation. The support plane and Surface Offset remain valid, and manual pitch/yaw and Z rotation are separate adjustments. The initial Opposite Face grab toggle remains independent; X switches from whichever face was grabbed.
 
-**X — Flip Axis 180° (other grabs):** during surface placement, flip the object and move its actual opposite mesh support onto the target plane. The correction follows the target normal and respects Surface Offset. Press X again to return to the original grab contact. The grabbed-face frame remains stored, the object origin is not edited, and F9 Flip Axis uses the same correction. The evaluated mesh vertices determine the contact plane, avoiding the extra gap from a projected bounding box. Invalid or empty evaluated geometry falls back to the bounding box. Non-box Edit Mode flip behavior is unchanged.
+**X — Opposite Contact (other grabs):** Surface Point, Vertex, Object Origin and Face now reverse the source normal or signed alignment axis before solving, just like Bounding Box. No extra target-space half turn is applied. Match Target XYZ retains its exact target orientation; Position Only and full rotation locks retain the original grab and rotation. For an active opposite contact, Object Mode uses evaluated mesh support along the target normal, with bounds as a fallback; Edit Mode uses frozen bounds of the moved geometry and may leave a gap on irregular shapes. The original tangential anchor and Surface Offset are retained. The initial Bounding Box Opposite Face toggle is unchanged. F9 and Fast Transform share the same alignment calculation; Fast Transform keeps its existing X/Y/Z axis-constraint shortcuts. Explicit vertex-translation-only snapping remains unchanged.
 
 New scenes default to Gizmo and Combined enabled, Grab: Face, Target: Face, Auto / Face orientation, Surface + Face Edges alignment, Align Surface Heading and Oppose Normals enabled, zero offsets and rotations, and Cage and Transform Only disabled. Gizmo size defaults to 100% and thickness to 1.0 in both modes, with independent preferences. Surface + Face Edges, Align Surface Heading and Oppose Normals are also the defaults for Edit Mode and general Object Mode alignment. Existing explicitly saved preferences remain unchanged. Pivot Up and Lock Corners are available in Object Mode Settings rather than the tool header. Pivot Up is relevant to non-face/non-box grab modes; Lock Corners is shown when Combined and Cage are enabled. The Snap button reflects Blender’s own scene magnet setting, which is not overwritten. Existing saved scene settings are preserved.
 
@@ -153,7 +153,7 @@ Run the interactive checklist in Blender before publishing. To build and validat
 
 ```sh
 blender --command extension build
-blender --command extension validate normal_align-2.0.86.zip
+blender --command extension validate normal_align-2.0.87.zip
 ```
 
 Repository-only artwork, CI configuration and test files are excluded from the extension build.

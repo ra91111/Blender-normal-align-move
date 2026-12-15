@@ -20,7 +20,7 @@ from .affine_modifier import AffineDrag
 from .preview_resources import VisibilitySnapshot, restore_visibility, acquire_matcap, release_matcap, clear_matcaps
 from .performance import DisplayCache, RepeatSnapCache, evaluated_ray_candidate, ray_intersects_bounds
 
-ADDON_VERSION = "2.0.86"
+ADDON_VERSION = "2.0.87"
 # Developer-only navigation diagnostics, disabled in public builds.
 _PROFILE_IDLE = False
 
@@ -558,7 +558,7 @@ def draw_alignment_controls(layout, data, names=None, pivot_flip=None, box_grab=
         prop('flip', 'Oppose Normals')
         if pivot_flip: layout.prop(data, pivot_flip, text='Oppose Pivot Normals')
     for name, label in (('twist','Twist'), ('offset','Surface Offset'),
-                        ('pitch','Up / Down'), ('yaw','Left / Right'), ('axis_flip','Opposite Contact (X)' if box_grab else 'Flip Axis 180°')):
+                        ('pitch','Up / Down'), ('yaw','Left / Right'), ('axis_flip','Opposite Contact (X)')):
         if name != 'twist' or not twist_locked:
             prop(name, label)
 
@@ -678,8 +678,9 @@ def edit_bounds_contact(meshes, mat, region, rv, xy, normal, *, opposite=False):
 
 
 def edit_bounds_support(data, center, rotation, normal):
-    if getattr(data, 'redo_source_kind', '') != 'BOUNDS': return 0.0
     corners = data.redo_bounds
+    if not any(tuple(corners[i:i+3]) != tuple(corners[:3]) for i in range(3,24,3)):
+        return 0.0
     return -min(normal.dot(rotation @ (Vector(corners[i:i+3])-center)) for i in range(0,24,3))
 
 
@@ -940,7 +941,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
     flip: BoolProperty(name='Oppose Normals',default=True,description='Face the source surface toward the target surface')
     pitch: FloatProperty(name='Up / Down', subtype='ANGLE', default=0)
     yaw: FloatProperty(name='Left / Right', subtype='ANGLE', default=0)
-    axis_flip: BoolProperty(name='Flip Axis 180°', default=False)
+    axis_flip: BoolProperty(name='Opposite Contact (X)', default=False)
     alignment: EnumProperty(name='Alignment', items=[('PIVOT','Pivot + Grabbed Face','Snap the existing origin and align the grabbed face outward to the target normal'),('SURFACE','Surface + Face Edges','Align picked normals and actual face edges without editing pivots'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Rotate whole object to match target local axes; picked normals may not match'),('POSITION','Position Only','Snap to the target without changing rotation') ], default='SURFACE')
     normal_axis: EnumProperty(name='Source Normal Axis', items=AXIS_ITEMS, default='AUTO')
     up_axis: EnumProperty(name='Up Axis', items=UP_AXIS_ITEMS, default='+Z')
@@ -1206,7 +1207,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
                     wx, wy = drag_press(e)
                     self._drag_bias=self._drag_depth-view3d_utils.region_2d_to_location_3d(self._region,self._rv,(wx-self._region.x,wy-self._region.y),self._drag_depth)
                     self.free_point=self.source_point
-                    c.area.header_text_set('Free drag or snap onto target | Release: confirm | Z: 90° around snap normal | Arrows: 90° | X: opposite bounds | F: normals | Wheel: twist | Shift+Wheel: offset | Esc: cancel')
+                    c.area.header_text_set('Free drag or snap onto target | Release: confirm | Z: 90° around snap normal | Arrows: 90° | X: opposite contact | F: normals | Wheel: twist | Shift+Wheel: offset | Esc: cancel')
             return {'RUNNING_MODAL'}
         if e.type == 'MOUSEMOVE':
             xy = (e.mouse_x,e.mouse_y)
@@ -1263,7 +1264,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             if c.area:
                 source_label = 'Vertex grab | ' if self.auto_vertex_contact else ''
                 locked = position_only_alignment(self)
-                flip_label = '' if locked else ' | X: Opposite surface contact' if self.axis_flip and result is not None else ' | X: Flip'
+                flip_label = '' if locked else ' | X: Opposite surface contact' if self.axis_flip and result is not None else ' | X: Opposite contact'
                 status = 'Position only (rotation locked)' if locked else 'Normal aligned | heading locked' if surface_twist_locked(self) else 'Vertex snap + align' if vertex_hit else 'Move / align'
                 c.area.header_text_set('Normal Align | ' + source_label + status + flip_label + ' | Z: 90° | Release: confirm | Esc: cancel')
             if result is not None:
@@ -1329,10 +1330,8 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         if x.length<1e-6: x=n.orthogonal()
         x.normalize()
         y=n.cross(x).normalized()
-        # Bounding Box X is resolved in source space, never as a target-space
-        # half turn after the alignment preset has already been solved.
-        legacy_flip = self.axis_flip and not (self.grab == 'BOUNDS' and self.flip_bounds_valid)
-        return Quaternion(y,self.yaw) @ Quaternion(x,self.pitch + (math.pi if legacy_flip else 0))
+        # Opposite Contact is resolved in source space for every grab mode.
+        return Quaternion(y,self.yaw) @ Quaternion(x,self.pitch)
     def apply_alignment(self,c,obj):
         m=Matrix([self.original[i:i+4] for i in range(0,16,4)])
         locked = position_only_alignment(self)
@@ -1343,35 +1342,40 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             return
         sn=Vector(self.source_normal).normalized(); tn=Vector(self.target_normal).normalized()
         p = m.translation.copy() if self.grab == 'ORIGIN' else Vector(self.source_point)
-        box_flip = self.grab == 'BOUNDS' and self.flip_bounds_valid and self.axis_flip and not locked
-        if box_flip:
-            p, sn = opposite_box_frame(p, sn, (m @ Vector(self.flip_bounds[i:i+3]) for i in range(0,24,3)))
+        opposite = self.axis_flip and not locked
+        if opposite:
+            if self.grab == 'BOUNDS' and self.flip_bounds_valid:
+                p, sn = opposite_box_frame(p, sn, (m @ Vector(self.flip_bounds[i:i+3]) for i in range(0,24,3)))
+            else:
+                # Preserve the picked tangential anchor; evaluated mesh support
+                # below supplies the opposite contact depth.
+                sn = -sn
         if locked:
             q = Quaternion()
         elif surface_twist_locked(self):
             axis = self.up_axis if self.alignment in {'UPRIGHT','WORLD'} else getattr(self,'normal_axis','AUTO')
-            q = normal_only_alignment_rotation(self, m, sn, self.source_tangent, tn, opposite_signed_axis(axis, box_flip))
+            q = normal_only_alignment_rotation(self, m, sn, self.source_tangent, tn, opposite_signed_axis(axis, opposite))
         elif self.alignment == 'PIVOT':
             # Exact picked world-space face normal, not an assumed local Z axis.
             # Preserve heading by the shortest rotation; twist remains adjustable.
             q = (normal_only_alignment_rotation(self, m, sn, self.source_tangent, tn)
-                 if box_flip else sn.rotation_difference(-tn if self.flip else tn))
+                 if opposite else sn.rotation_difference(-tn if self.flip else tn))
         elif self.alignment == 'LOCAL':
             q = Quaternion(self.target_rotation).normalized() @ m.to_quaternion().normalized().inverted()
         elif self.alignment == 'UPRIGHT':
             # Keep the original local axes and origin; rotate the whole object.
-            q = axis_surface_rotation(m, self.target_rotation, tn, opposite_signed_axis(self.up_axis, box_flip), sn, False)
+            q = axis_surface_rotation(m, self.target_rotation, tn, opposite_signed_axis(self.up_axis, opposite), sn, False)
         elif self.alignment == 'WORLD':
-            q = world_surface_rotation(m, tn, opposite_signed_axis(self.up_axis, box_flip), self.world_axis)
+            q = world_surface_rotation(m, tn, opposite_signed_axis(self.up_axis, opposite), self.world_axis)
         elif self.alignment == 'AXIS' and self.normal_axis != 'AUTO':
-            q = axis_surface_rotation(m, self.target_rotation, tn, opposite_signed_axis(self.normal_axis, box_flip), sn, self.flip)
+            q = axis_surface_rotation(m, self.target_rotation, tn, opposite_signed_axis(self.normal_axis, opposite), sn, self.flip)
         elif self.align_heading or self.alignment == 'AXIS':
             source_frame = edge_frame(sn, self.source_tangent)
             target_frame = edge_frame(-tn if self.flip else tn, self.target_tangent)
             q = (target_frame @ source_frame.transposed()).to_quaternion()
         else:
             q = (normal_only_alignment_rotation(self, m, sn, self.source_tangent, tn)
-                 if box_flip else sn.rotation_difference(-tn if self.flip else tn))
+                 if opposite else sn.rotation_difference(-tn if self.flip else tn))
         if not locked:
             if not surface_twist_locked(self):
                 q=Quaternion(tn,self.twist) @ q
@@ -2804,7 +2808,7 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
     offset: FloatProperty(name='Surface Offset', subtype='DISTANCE', default=0)
     pitch: FloatProperty(name='Up / Down', subtype='ANGLE', default=0)
     yaw: FloatProperty(name='Left / Right', subtype='ANGLE', default=0)
-    axis_flip: BoolProperty(name='Flip Axis 180°', default=False)
+    axis_flip: BoolProperty(name='Opposite Contact (X)', default=False)
     normal_axis: EnumProperty(name='Source Normal Axis', items=AXIS_ITEMS, default='AUTO')
     up_axis: EnumProperty(name='Up Axis', items=UP_AXIS_ITEMS, default='+Z')
     world_axis: EnumProperty(name='World Heading Axis', items=WORLD_AXIS_ITEMS, default='+X')
@@ -3004,12 +3008,17 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
                 if candidates:
                     tangent = max(candidates,key=lambda edge:abs(edge.dot(self.tangent)))
                     self.tangent = tangent if tangent.dot(self.tangent) >= 0 else -tangent
+        self.redo_bounds = (0.0,) * 24
         if c.scene.normal_align_edit_grab == 'BOUNDS':
             contact = edit_bounds_contact(self.meshes,self.mat,self.region,self.rv,self.start,self.normal,
                                           opposite=c.scene.normal_align_edit_box_opposite)
             if contact is not None:
                 (self.center,self.normal,self.tangent), self.redo_bounds = contact
                 self.source_kind = 'BOUNDS'
+        if self.source_kind != 'BOUNDS':
+            box = edit_grab_box(self.meshes, self.mat)
+            if box is not None:
+                self.redo_bounds = tuple(v for pt in box_corners(*box) for v in pt)
         self.bias = self.center - self.mouse_point(e, self.start)
         self.precision = TransformPrecision((0.0, 0.0, 0.0))
         # Keep legacy POSITION enum identifier for saved scenes, but make
@@ -3380,10 +3389,13 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
         q = Quaternion()
         dest = center + Vector(self.free_delta)
         if self.redo_snapped:
-            box_flip = self.redo_source_kind == 'BOUNDS' and self.axis_flip
-            if box_flip:
-                center, source_normal = opposite_box_frame(center, source_normal,
-                    (self.redo_bounds[i:i+3] for i in range(0,24,3)))
+            opposite = self.axis_flip
+            if opposite:
+                if self.redo_source_kind == 'BOUNDS':
+                    center, source_normal = opposite_box_frame(center, source_normal,
+                        (self.redo_bounds[i:i+3] for i in range(0,24,3)))
+                else:
+                    source_normal = -source_normal
             point = Vector(self.redo_target_point)
             normal = Vector(self.redo_target_normal)
             tangent = Vector(self.redo_target_tangent)
@@ -3399,32 +3411,32 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
                     tangent = -tangent
             if surface_twist_locked(self):
                 axis = self.up_axis if self.alignment in {'UPRIGHT','WORLD'} else getattr(self,'normal_axis','AUTO')
-                q = normal_only_alignment_rotation(self, source_basis, source_normal, source_tangent, n, opposite_signed_axis(axis, box_flip))
+                q = normal_only_alignment_rotation(self, source_basis, source_normal, source_tangent, n, opposite_signed_axis(axis, opposite))
             elif self.alignment == 'PIVOT':
                 q = (normal_only_alignment_rotation(self, source_basis, source_normal, source_tangent, n)
-                     if box_flip else source_normal.rotation_difference(desired))
+                     if opposite else source_normal.rotation_difference(desired))
             elif self.alignment == 'LOCAL':
                 q = target_rotation @ source_basis.to_quaternion().normalized().inverted()
             elif self.alignment == 'UPRIGHT':
-                q = axis_surface_rotation(source_basis, target_rotation, n, opposite_signed_axis(self.up_axis, box_flip), source_normal, False)
+                q = axis_surface_rotation(source_basis, target_rotation, n, opposite_signed_axis(self.up_axis, opposite), source_normal, False)
             elif self.alignment == 'WORLD':
-                q = world_surface_rotation(source_basis, n, opposite_signed_axis(self.up_axis, box_flip), self.world_axis)
+                q = world_surface_rotation(source_basis, n, opposite_signed_axis(self.up_axis, opposite), self.world_axis)
             elif self.alignment == 'AXIS' and self.normal_axis != 'AUTO':
-                q = axis_surface_rotation(source_basis, target_rotation, n, opposite_signed_axis(self.normal_axis, box_flip), source_normal, self.flip)
+                q = axis_surface_rotation(source_basis, target_rotation, n, opposite_signed_axis(self.normal_axis, opposite), source_normal, self.flip)
             elif self.align_heading or self.alignment == 'AXIS':
                 q = (edge_frame(desired,tangent) @ edge_frame(source_normal,source_tangent).transposed()).to_quaternion()
             else:
                 q = (normal_only_alignment_rotation(self, source_basis, source_normal, source_tangent, n)
-                     if box_flip else source_normal.rotation_difference(desired))
+                     if opposite else source_normal.rotation_difference(desired))
             x = edge_frame(n,tangent).col[0].copy()
             y = n.cross(x).normalized()
             if not surface_twist_locked(self):
                 q = Quaternion(n,self.twist) @ q
-            q = Quaternion(y,self.yaw) @ Quaternion(x,self.pitch+(math.pi if self.axis_flip and not box_flip else 0)) @ q
+            q = Quaternion(y,self.yaw) @ Quaternion(x,self.pitch) @ q
             if not surface_twist_locked(self):
                 q = constrain_alignment_rotation(self, q)
             dest = point+n*self.offset
-            if self.redo_source_kind == 'BOUNDS':
+            if self.redo_source_kind == 'BOUNDS' or opposite:
                 dest += n * edit_bounds_support(self,center,q.to_matrix(),n)
         return Matrix.Translation(dest) @ q.to_matrix().to_4x4() @ Matrix.Translation(-center)
 
@@ -7373,7 +7385,7 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_pitch'))
     bpy.types.Scene.normal_align_edit_yaw=FloatProperty(name='Left / Right',subtype='ANGLE',default=0)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_yaw'))
-    bpy.types.Scene.normal_align_edit_axis_flip=BoolProperty(name='Flip Axis 180°',default=False)
+    bpy.types.Scene.normal_align_edit_axis_flip=BoolProperty(name='Opposite Contact (X)',default=False)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_axis_flip'))
     bpy.types.Scene.normal_align_edit_flip=BoolProperty(name='Oppose Grabbed Normal',default=True,description='Align the grabbed element normal toward the target surface')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_edit_flip'))
@@ -7410,7 +7422,7 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_pitch'))
     bpy.types.Scene.normal_align_v178_yaw=FloatProperty(name='Left / Right',subtype='ANGLE',default=0)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_yaw'))
-    bpy.types.Scene.normal_align_v178_axis_flip=BoolProperty(name='Flip Axis 180°',default=False)
+    bpy.types.Scene.normal_align_v178_axis_flip=BoolProperty(name='Opposite Contact (X)',default=False)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_axis_flip'))
     bpy.types.Scene.normal_align_v178_twist=FloatProperty(name='Twist',subtype='ANGLE',default=0)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_twist'))
@@ -7423,7 +7435,7 @@ def _register_impl():
         ('offset', FloatProperty(name='Surface Offset', subtype='DISTANCE', default=0)),
         ('pitch', FloatProperty(name='Up / Down', subtype='ANGLE', default=0)),
         ('yaw', FloatProperty(name='Left / Right', subtype='ANGLE', default=0)),
-        ('axis_flip', BoolProperty(name='Flip Axis 180°', default=False)),
+        ('axis_flip', BoolProperty(name='Opposite Contact (X)', default=False)),
     ):
         prop_name = 'normal_align_object_face_' + name
         setattr(bpy.types.Scene, prop_name, prop)
