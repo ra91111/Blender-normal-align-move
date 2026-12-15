@@ -20,7 +20,7 @@ from .affine_modifier import AffineDrag
 from .preview_resources import VisibilitySnapshot, restore_visibility, acquire_matcap, release_matcap, clear_matcaps
 from .performance import DisplayCache, RepeatSnapCache, evaluated_ray_candidate, ray_intersects_bounds
 
-ADDON_VERSION = "2.0.89"
+ADDON_VERSION = "2.0.90"
 # Developer-only navigation diagnostics, disabled in public builds.
 _PROFILE_IDLE = False
 
