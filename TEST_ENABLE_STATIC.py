@@ -28,6 +28,11 @@ class RestrictedData:
 
 class Scene(dict):
     is_editable = True
+    def is_property_set(self, name):
+        return name in self.explicit_properties
+
+    explicit_properties = frozenset('normal_align_v112_alignment' if k == 'alignment' else 'normal_align_v178_'+k
+                                    for k in ('alignment','flip','pitch','yaw','twist','offset','axis_flip'))
     def __init__(self, grab='VERTEX', editable=True):
         super().__init__()
         self.is_editable = editable
@@ -128,6 +133,20 @@ class EnableTests(unittest.TestCase):
         self.handlers.load_post[0](None)
         self.assertEqual(scene.normal_align_object_face_alignment,'POSITION')
         self.env['unregister'](); self.assert_clean()
+
+    def test_migration_preserves_defaults_and_explicit_shared_settings(self):
+        fresh, existing = Scene(), Scene()
+        fresh.explicit_properties = frozenset()
+        fresh.normal_align_object_face_alignment = 'PIVOT'
+        fresh.normal_align_object_face_axis_flip = True
+        existing.explicit_properties = existing.explicit_properties | {'normal_align_object_face_alignment'}
+        existing.normal_align_object_face_alignment = 'LOCAL'
+        for scene in (fresh, existing):
+            self.env['migrate_object_settings'](scene)
+        self.assertEqual(fresh.normal_align_object_face_alignment, 'PIVOT')
+        self.assertTrue(fresh.normal_align_object_face_axis_flip)
+        self.assertEqual(existing.normal_align_object_face_alignment, 'LOCAL')
+        self.assertEqual(existing.normal_align_object_face_offset, .8)
 
     def test_load_post_restricted_data_is_harmless(self):
         self.env['register']()
