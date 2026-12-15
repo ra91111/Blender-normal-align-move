@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.0.86 — Opposite Contact Alignment Fix
+
+- Resolve X / Opposite Contact before calculating Bounding Box alignment rather than applying a target-space half turn afterward.
+- Preserve the selected normal and heading strategy in Pivot + Grabbed Face, Surface + Face Edges and Auto Axis modes.
+- Reverse the signed axis for explicit Local Axis, Local Up and World Axis modes while retaining their heading strategy. Preserve exact Match Target XYZ orientation and Position Only/full-lock behavior.
+- Apply the same correction in Object Mode, Edit Mode, Fast Transform and F9 redo. Maintain the frozen source frame, bounds support, surface offsets, and separate manual rotation adjustments.
+- Rename the Bounding Box alignment checkbox to Opposite Contact (X); retain legacy X flip for other grab modes.
+- Add 3 regression tests, including 576 simulated preset/contact/lock scenarios with Object/Edit parity. All 55 static tests passed. Live Blender verification remains pending.
+
+## 2.0.85 — Stability & Resource Management
+
+- Share source visibility recovery between regular Edit Mode and Fast Transform previews. Preserve original hidden/selected state and selection history on the live BMesh; use guarded index-based recovery after a mode switch without rebuilding mesh geometry. Recovery refuses mismatched element identities or topology, reports failures, and does not continue a failed preview commit.
+- Cancel Edit Mode drags on Tab and invalidate active previews before undo/redo, file loading and extension deactivation using existing lifecycle callbacks.
+- Make Reset All transactional across selected editable objects: retain native clear operators, channel locks and delta transforms; restore original values after a failed clear. If RNA rollback itself fails, report the error and retain an undoable result.
+- Detect known standalone Fast Component Transform registrations before registering Normal Align, without modifying or disabling the other add-on.
+- Reuse MatCap images and GPU textures in a shared lease-counted cache; retain at most one idle image, evict on change, clear on file/history changes or deactivation, and do not remove user-adopted images.
+- Add static tests for preview visibility recovery, MatCap ownership/lifecycle, conflict detection and reset rollback. All 52 static tests passed. Include a separate Blender runtime smoke test for actual BMesh recovery and native Reset All. Runtime and interactive testing on Blender 4.5 and 5.3 remain outstanding.
+
 ## 2.0.84 — Reset Transforms
 
 - Add Reset Location, Reset Rotation, Reset Scale and Reset All to Object Mode Settings and the optional sidebar.

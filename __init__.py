@@ -17,9 +17,10 @@ from bpy_extras import view3d_utils
 from bpy.props import EnumProperty, FloatProperty, BoolProperty, BoolVectorProperty, FloatVectorProperty, StringProperty, IntProperty
 
 from .affine_modifier import AffineDrag
+from .preview_resources import VisibilitySnapshot, restore_visibility, acquire_matcap, release_matcap, clear_matcaps
 from .performance import DisplayCache, RepeatSnapCache, evaluated_ray_candidate, ray_intersects_bounds
 
-ADDON_VERSION = "2.0.84"
+ADDON_VERSION = "2.0.86"
 # Developer-only navigation diagnostics, disabled in public builds.
 _PROFILE_IDLE = False
 
@@ -470,7 +471,7 @@ def surface_twist_locked(data):
             tuple(getattr(data, 'lock_rotation_axes', (True, True, True))) == (False, False, True))
 
 
-def normal_only_alignment_rotation(data, original, source_normal, source_tangent, target_normal):
+def normal_only_alignment_rotation(data, original, source_normal, source_tangent, target_normal, source_axis=None):
     """Shortest swing to the surface, preserving the original in-plane heading.
 
     Source axis presets keep their chosen signed local axis. Match Target XYZ
@@ -481,7 +482,7 @@ def normal_only_alignment_rotation(data, original, source_normal, source_tangent
     target = Vector(target_normal).normalized()
     mode = data.alignment
     if mode in {'UPRIGHT', 'WORLD'} or (mode == 'AXIS' and data.normal_axis != 'AUTO'):
-        axis = data.up_axis if mode in {'UPRIGHT', 'WORLD'} else data.normal_axis
+        axis = source_axis or (data.up_axis if mode in {'UPRIGHT', 'WORLD'} else data.normal_axis)
         unit = Vector(tuple((-1.0 if axis[0] == '-' else 1.0) if a == axis[-1] else 0.0 for a in 'XYZ'))
         source = original.to_quaternion().normalized() @ unit
     if mode not in {'UPRIGHT', 'WORLD'} and data.flip:
@@ -532,7 +533,7 @@ def position_only_delta(anchor, point, normal, offset):
     return Vector(point) + n * offset - Vector(anchor)
 
 
-def draw_alignment_controls(layout, data, names=None, pivot_flip=None):
+def draw_alignment_controls(layout, data, names=None, pivot_flip=None, box_grab=False):
     """One order and naming for toolbar popovers, sidebar and F9 redo."""
     names = names or {}
     def prop(name, label):
@@ -557,14 +558,14 @@ def draw_alignment_controls(layout, data, names=None, pivot_flip=None):
         prop('flip', 'Oppose Normals')
         if pivot_flip: layout.prop(data, pivot_flip, text='Oppose Pivot Normals')
     for name, label in (('twist','Twist'), ('offset','Surface Offset'),
-                        ('pitch','Up / Down'), ('yaw','Left / Right'), ('axis_flip','Flip Axis 180°')):
+                        ('pitch','Up / Down'), ('yaw','Left / Right'), ('axis_flip','Opposite Contact (X)' if box_grab else 'Flip Axis 180°')):
         if name != 'twist' or not twist_locked:
             prop(name, label)
 
 
 def draw_alignment_redo(layout, op, source_label):
     layout.label(text='Source grab: ' + source_label)
-    draw_alignment_controls(layout, op)
+    draw_alignment_controls(layout, op, box_grab=(getattr(op,'grab',None) == 'BOUNDS' or getattr(op,'redo_source_kind',None) == 'BOUNDS'))
 
 
 def draw_scene_alignment(layout, scene, edit=False):
@@ -576,7 +577,8 @@ def draw_scene_alignment(layout, scene, edit=False):
                  world_axis='normal_align_v181_world_axis', align_heading='normal_align_v178_heading',
                  lock_rotation='normal_align_edit_lock_rotation' if edit else 'normal_align_object_lock_rotation',
                  lock_rotation_axes='normal_align_edit_lock_rotation_axes' if edit else 'normal_align_object_lock_rotation_axes')
-    draw_alignment_controls(layout, scene, names, 'normal_align_v178_flip' if edit else None)
+    draw_alignment_controls(layout, scene, names, 'normal_align_v178_flip' if edit else None,
+                            box_grab=(scene.normal_align_edit_grab if edit else scene.normal_align_v178_grab) == 'BOUNDS')
 
 
 def box_contact_face(face, opposite=False):
@@ -608,6 +610,23 @@ def box_face_frame(lo, hi, mat, region, rv, window_xy, fallback_normal=None, *, 
     tangent = Vector((0,0,0)); tangent[(axis+1)%3] = 1
     return (mat @ center, (inv.to_3x3().transposed() @ normal).normalized(),
             (mat.to_3x3() @ tangent).normalized(), (axis, sign))
+
+
+def opposite_box_frame(center, normal, corners):
+    """Reflect the frozen source face through the box center, before alignment.
+
+    This works in world space even for non-uniform or mirrored transforms.
+    Keep the original in-plane tangent: the alignment solver builds the
+    right-handed frame from the new outward normal.
+    """
+    middle = sum((Vector(v) for v in corners), Vector((0, 0, 0))) * 0.125
+    return middle * 2.0 - Vector(center), -Vector(normal)
+
+
+def opposite_signed_axis(axis, enabled):
+    if enabled and axis != 'AUTO':
+        return ('+' if axis[0] == '-' else '-') + axis[-1]
+    return axis
 
 
 def box_corners(lo, hi, mat):
@@ -1310,7 +1329,10 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         if x.length<1e-6: x=n.orthogonal()
         x.normalize()
         y=n.cross(x).normalized()
-        return Quaternion(y,self.yaw) @ Quaternion(x,self.pitch + (math.pi if self.axis_flip else 0))
+        # Bounding Box X is resolved in source space, never as a target-space
+        # half turn after the alignment preset has already been solved.
+        legacy_flip = self.axis_flip and not (self.grab == 'BOUNDS' and self.flip_bounds_valid)
+        return Quaternion(y,self.yaw) @ Quaternion(x,self.pitch + (math.pi if legacy_flip else 0))
     def apply_alignment(self,c,obj):
         m=Matrix([self.original[i:i+4] for i in range(0,16,4)])
         locked = position_only_alignment(self)
@@ -1320,29 +1342,36 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             obj.matrix_world = Matrix.Translation(position_only_delta(anchor, self.target_point, self.target_normal, self.offset)) @ m
             return
         sn=Vector(self.source_normal).normalized(); tn=Vector(self.target_normal).normalized()
+        p = m.translation.copy() if self.grab == 'ORIGIN' else Vector(self.source_point)
+        box_flip = self.grab == 'BOUNDS' and self.flip_bounds_valid and self.axis_flip and not locked
+        if box_flip:
+            p, sn = opposite_box_frame(p, sn, (m @ Vector(self.flip_bounds[i:i+3]) for i in range(0,24,3)))
         if locked:
             q = Quaternion()
         elif surface_twist_locked(self):
-            q = normal_only_alignment_rotation(self, m, sn, self.source_tangent, tn)
+            axis = self.up_axis if self.alignment in {'UPRIGHT','WORLD'} else getattr(self,'normal_axis','AUTO')
+            q = normal_only_alignment_rotation(self, m, sn, self.source_tangent, tn, opposite_signed_axis(axis, box_flip))
         elif self.alignment == 'PIVOT':
             # Exact picked world-space face normal, not an assumed local Z axis.
             # Preserve heading by the shortest rotation; twist remains adjustable.
-            q = sn.rotation_difference(-tn if self.flip else tn)
+            q = (normal_only_alignment_rotation(self, m, sn, self.source_tangent, tn)
+                 if box_flip else sn.rotation_difference(-tn if self.flip else tn))
         elif self.alignment == 'LOCAL':
             q = Quaternion(self.target_rotation).normalized() @ m.to_quaternion().normalized().inverted()
         elif self.alignment == 'UPRIGHT':
             # Keep the original local axes and origin; rotate the whole object.
-            q = axis_surface_rotation(m, self.target_rotation, tn, self.up_axis, sn, False)
+            q = axis_surface_rotation(m, self.target_rotation, tn, opposite_signed_axis(self.up_axis, box_flip), sn, False)
         elif self.alignment == 'WORLD':
-            q = world_surface_rotation(m, tn, self.up_axis, self.world_axis)
+            q = world_surface_rotation(m, tn, opposite_signed_axis(self.up_axis, box_flip), self.world_axis)
         elif self.alignment == 'AXIS' and self.normal_axis != 'AUTO':
-            q = axis_surface_rotation(m, self.target_rotation, tn, self.normal_axis, sn, self.flip)
+            q = axis_surface_rotation(m, self.target_rotation, tn, opposite_signed_axis(self.normal_axis, box_flip), sn, self.flip)
         elif self.align_heading or self.alignment == 'AXIS':
             source_frame = edge_frame(sn, self.source_tangent)
             target_frame = edge_frame(-tn if self.flip else tn, self.target_tangent)
             q = (target_frame @ source_frame.transposed()).to_quaternion()
         else:
-            q=sn.rotation_difference(-tn if self.flip else tn)
+            q = (normal_only_alignment_rotation(self, m, sn, self.source_tangent, tn)
+                 if box_flip else sn.rotation_difference(-tn if self.flip else tn))
         if not locked:
             if not surface_twist_locked(self):
                 q=Quaternion(tn,self.twist) @ q
@@ -1352,7 +1381,6 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         # Z is an explicit manual turn, not automatic alignment.
         if spin:
             q = Quaternion(tn, spin) @ q
-        p = m.translation.copy() if self.grab == 'ORIGIN' else Vector(self.source_point)
         target = Vector(self.target_point) + tn * self.offset
         rotation = q.to_matrix()
         if self.grab == 'BOUNDS' and self.flip_bounds_valid:
@@ -1547,6 +1575,7 @@ def profile_history_pre(*_args):
     global _history_started, _history_draw_pending
     _history_draw_pending = None
     _post_commit_timing.clear()
+    cleanup_active_previews()
     _repeat_snap.clear('undo/redo started')
     invalidate_display_on_history()
     _history_started = (perf_counter() if _PROFILE_IDLE else None)
@@ -1566,6 +1595,7 @@ def profile_history_post(*_args):
 
 @bpy.app.handlers.persistent
 def invalidate_repeat_on_load(*_args):
+    cleanup_active_previews()
     _repeat_snap.clear('file loaded')
 
 
@@ -2325,7 +2355,7 @@ class EditTransformPreview:
         self.batch = self.shader = self.surface = self.surface_shader = None
         coords, indices = [], []
         positions, normals, flat_normals, colors, params = [], [], [], [], []
-        self.matcap_image = self.matcap_texture = None
+        self.matcap_key = self.matcap_texture = None
         self.surface_buffer = None
         plans = []
         shading = context.space_data.shading
@@ -2399,9 +2429,7 @@ class EditTransformPreview:
                         light = getattr(shading, 'selected_studio_light', None)
                         if light is None: light = context.preferences.studio_lights.get(shading.studio_light)
                         if light is None or not light.path: raise ValueError('MatCap image unavailable')
-                        self.matcap_image = bpy.data.images.load(light.path, check_existing=False)
-                        self.matcap_texture = gpu.texture.from_image(self.matcap_image)
-                        if self.matcap_texture is None: raise ValueError('MatCap texture unavailable')
+                        self.matcap_key, self.matcap_texture = acquire_matcap(light.path)
                     self.surface = batch_for_shader(self.surface_shader, 'TRIS',
                         {'position': positions, 'weight': [1.0]*len(positions),
                          'normal': normals, 'faceNormal': flat_normals, 'color': colors, 'params': params})
@@ -2419,7 +2447,7 @@ class EditTransformPreview:
         # Save flags/history before touching any element. Only complete visible
         # islands are eligible, so direct flags cannot hide neighboring parts.
         for ob,bm,flags,history,active_face in plans:
-            self.hidden.append((ob,bm,flags,history,active_face))
+            self.hidden.append(VisibilitySnapshot(ob,bm,flags,history,active_face))
             for el,selected in flags:
                 if selected: el.select = False
                 el.hide = True
@@ -2434,36 +2462,18 @@ class EditTransformPreview:
 
     def release_matcap(self):
         self.matcap_texture = None
-        image = self.matcap_image
-        self.matcap_image = None
-        if image is not None:
-            try: bpy.data.images.remove(image)
-            except (ReferenceError, RuntimeError): pass
+        key, self.matcap_key = self.matcap_key, None
+        release_matcap(key)
 
     def restore_source(self, update=True):
         self.release_matcap()
-        pending = self.hidden
-        self.hidden = []
-        for ob,bm,flags,history,active_face in pending:
-            try:
-                if not bm.is_valid or ob.mode != 'EDIT': continue
-                for el,selected in flags:
-                    if el.is_valid: el.hide = False
-                # Restore vertex, edge, then face selections. The initial
-                # flags already obey selection-flush invariants.
-                for el,selected in reversed(flags):
-                    if el.is_valid and selected: el.select = True
-                bm.select_history.clear()
-                for el in history:
-                    if el.is_valid and el.select and not el.hide:
-                        bm.select_history.add(el)
-                bm.faces.active = active_face if active_face is not None and active_face.is_valid else None
-                if update:
-                    _repeat_snap.abort(self.repeat_token)
-                    bmesh.update_edit_mesh(ob.data, loop_triangles=False, destructive=False)
-            except (ReferenceError,RuntimeError) as exc:
-                _repeat_snap.abort(self.repeat_token)
-                print('Normal Align: preview visibility restoration:', exc)
+        pending, self.hidden = self.hidden, []
+        failures = restore_visibility(pending, update, lambda: _repeat_snap.abort(self.repeat_token))
+        if failures:
+            _repeat_snap.abort(self.repeat_token)
+            self.failed = True
+            self.restore_failed = True
+        return not failures
 
     def draw(self, context):
         if self.failed: return
@@ -2537,7 +2547,9 @@ def clear_edit_preview(owner):
     key = getattr(owner, '_preview_key', None)
     preview = getattr(owner, '_preview', None)
     if preview is not None:
-        preview.restore_source(update=True)
+        restored = preview.restore_source(update=True)
+        if not restored:
+            owner.report({'ERROR'}, 'Source visibility recovery failed; see system console')
         if not getattr(owner, '_preview_committing', False):
             _repeat_snap.abort(getattr(owner, '_repeat_snap_token', None))
         if _edit_previews.get(key) is preview:
@@ -2551,6 +2563,8 @@ def update_edit_preview(owner, transform):
     if not getattr(owner, '_preview_enabled', False): return False
     preview = getattr(owner, '_preview', None)
     if preview is not None and preview.failed:
+        if getattr(preview, 'restore_failed', False):
+            raise RuntimeError('Source visibility recovery failed; transform cancelled')
         clear_edit_preview(owner)
         owner._preview_enabled = False
         return False
@@ -2570,6 +2584,8 @@ def update_edit_preview(owner, transform):
             owner._preview_enabled = False
             print('Normal Align: preview initialization failed:', exc)
             return False
+    if getattr(preview, 'restore_failed', False):
+        raise RuntimeError('Source visibility recovery failed; transform cancelled')
     preview.transform = transform.copy()
     owner.area.tag_redraw()
     return True
@@ -2611,8 +2627,9 @@ def commit_edit_preview(owner):
         if not bm.is_valid or ob.mode != 'EDIT':
             raise ReferenceError('Edited mesh is no longer available')
     started = perf_counter()
+    if not preview.restore_source(update=False):
+        raise RuntimeError('Source visibility could not be restored; transform cancelled')
     owner._preview_committing = True
-    preview.restore_source(update=False)
     MESH_OT_normal_align_edit.transform_meshes(owner.meshes, preview.transform)
     regions = getattr(owner, 'update_regions', None)
     for ob,bm,mat,inv,originals in owner.meshes:
@@ -3182,6 +3199,9 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
             finally: self.restore_direct_selection(c)
 
     def modal(self, c, e):
+        if getattr(getattr(self, '_preview', None), 'invalidated', False):
+            self.cleanup()
+            return {'CANCELLED'}
         try:
             return self.step(c,e)
         except Exception as exc:
@@ -3192,7 +3212,7 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
             return {'CANCELLED'}
 
     def step(self, c, e):
-        if e.type == 'WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE'} and e.value == 'PRESS') or c.mode != 'EDIT_MESH':
+        if e.type == 'WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE','TAB'} and e.value == 'PRESS') or c.mode != 'EDIT_MESH':
             self.cancel(c); return {'CANCELLED'}
         if getattr(self, '_waiting_for_drag', False):
             release = e.type == 'LEFTMOUSE' and e.value in {'RELEASE','CLICK'}
@@ -3360,6 +3380,10 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
         q = Quaternion()
         dest = center + Vector(self.free_delta)
         if self.redo_snapped:
+            box_flip = self.redo_source_kind == 'BOUNDS' and self.axis_flip
+            if box_flip:
+                center, source_normal = opposite_box_frame(center, source_normal,
+                    (self.redo_bounds[i:i+3] for i in range(0,24,3)))
             point = Vector(self.redo_target_point)
             normal = Vector(self.redo_target_normal)
             tangent = Vector(self.redo_target_tangent)
@@ -3374,26 +3398,29 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
                 if expected.dot(tangent) < 0:
                     tangent = -tangent
             if surface_twist_locked(self):
-                q = normal_only_alignment_rotation(self, source_basis, source_normal, source_tangent, n)
+                axis = self.up_axis if self.alignment in {'UPRIGHT','WORLD'} else getattr(self,'normal_axis','AUTO')
+                q = normal_only_alignment_rotation(self, source_basis, source_normal, source_tangent, n, opposite_signed_axis(axis, box_flip))
             elif self.alignment == 'PIVOT':
-                q = source_normal.rotation_difference(desired)
+                q = (normal_only_alignment_rotation(self, source_basis, source_normal, source_tangent, n)
+                     if box_flip else source_normal.rotation_difference(desired))
             elif self.alignment == 'LOCAL':
                 q = target_rotation @ source_basis.to_quaternion().normalized().inverted()
             elif self.alignment == 'UPRIGHT':
-                q = axis_surface_rotation(source_basis, target_rotation, n, self.up_axis, source_normal, False)
+                q = axis_surface_rotation(source_basis, target_rotation, n, opposite_signed_axis(self.up_axis, box_flip), source_normal, False)
             elif self.alignment == 'WORLD':
-                q = world_surface_rotation(source_basis, n, self.up_axis, self.world_axis)
+                q = world_surface_rotation(source_basis, n, opposite_signed_axis(self.up_axis, box_flip), self.world_axis)
             elif self.alignment == 'AXIS' and self.normal_axis != 'AUTO':
-                q = axis_surface_rotation(source_basis, target_rotation, n, self.normal_axis, source_normal, self.flip)
+                q = axis_surface_rotation(source_basis, target_rotation, n, opposite_signed_axis(self.normal_axis, box_flip), source_normal, self.flip)
             elif self.align_heading or self.alignment == 'AXIS':
                 q = (edge_frame(desired,tangent) @ edge_frame(source_normal,source_tangent).transposed()).to_quaternion()
             else:
-                q = source_normal.rotation_difference(desired)
+                q = (normal_only_alignment_rotation(self, source_basis, source_normal, source_tangent, n)
+                     if box_flip else source_normal.rotation_difference(desired))
             x = edge_frame(n,tangent).col[0].copy()
             y = n.cross(x).normalized()
             if not surface_twist_locked(self):
                 q = Quaternion(n,self.twist) @ q
-            q = Quaternion(y,self.yaw) @ Quaternion(x,self.pitch+(math.pi if self.axis_flip else 0)) @ q
+            q = Quaternion(y,self.yaw) @ Quaternion(x,self.pitch+(math.pi if self.axis_flip and not box_flip else 0)) @ q
             if not surface_twist_locked(self):
                 q = constrain_alignment_rotation(self, q)
             dest = point+n*self.offset
@@ -3752,8 +3779,11 @@ class MESH_OT_normal_align_axis_move(bpy.types.Operator):
             self.cleanup()
 
     def modal(self,c,e):
+        if getattr(getattr(self, '_preview', None), 'invalidated', False):
+            self.cleanup()
+            return {'CANCELLED'}
         try:
-            if c.mode != 'EDIT_MESH' or e.type == 'WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE'} and e.value == 'PRESS'):
+            if c.mode != 'EDIT_MESH' or e.type == 'WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE','TAB'} and e.value == 'PRESS'):
                 self.cancel(c)
                 return {'CANCELLED'}
             if e.type == 'MOUSEMOVE' or e.type in _TRANSFORM_MODIFIER_EVENTS:
@@ -3931,8 +3961,11 @@ class MESH_OT_normal_align_plane_move(bpy.types.Operator):
             self.cleanup()
 
     def modal(self, c, e):
+        if getattr(getattr(self, '_preview', None), 'invalidated', False):
+            self.cleanup()
+            return {'CANCELLED'}
         try:
-            if c.mode != 'EDIT_MESH' or e.type == 'WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE'} and e.value == 'PRESS'):
+            if c.mode != 'EDIT_MESH' or e.type == 'WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE','TAB'} and e.value == 'PRESS'):
                 self.cancel(c)
                 return {'CANCELLED'}
             if e.type == 'MOUSEMOVE' or e.type in _TRANSFORM_MODIFIER_EVENTS:
@@ -4940,8 +4973,11 @@ class MESH_OT_normal_align_shape_transform(bpy.types.Operator):
             self.cleanup()
 
     def modal(self,c,e):
+        if getattr(getattr(self, '_preview', None), 'invalidated', False):
+            self.cleanup()
+            return {'CANCELLED'}
         try:
-            if c.mode != 'EDIT_MESH' or e.type == 'WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE'} and e.value == 'PRESS'):
+            if c.mode != 'EDIT_MESH' or e.type == 'WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE','TAB'} and e.value == 'PRESS'):
                 self.cancel(c); return {'CANCELLED'}
             if e.type == 'MOUSEMOVE' or e.type in _TRANSFORM_MODIFIER_EVENTS: self.drag(c,e)
             elif (e.type == 'LEFTMOUSE' and e.value in {'RELEASE','CLICK'}) or (e.type in {'RET','NUMPAD_ENTER'} and e.value == 'PRESS'):
@@ -6783,24 +6819,44 @@ class OBJECT_OT_normal_align_reset_all(bpy.types.Operator):
                                              bpy.ops.object.scale_clear)))
 
     def execute(self, context):
-        # The outer UNDO operator owns the history step. Native clears retain
-        # Blender's lock, rotation mode, parenting and selection semantics.
-        changed = False
-        for op in (bpy.ops.object.location_clear, bpy.ops.object.rotation_clear,
-                   bpy.ops.object.scale_clear):
-            try:
-                result = op('EXEC_DEFAULT', False, clear_delta=False)
-            except RuntimeError as exc:
-                self.report({'WARNING'}, str(exc))
-                break
-            if 'FINISHED' not in result:
-                self.report({'WARNING'}, 'A transform reset did not finish')
-                break
-            changed = True
-        if changed:
+        # Snapshot all base rotation representations and delta channels; native
+        # clear operations remain responsible for locks and rotation semantics.
+        props = ('location', 'rotation_euler', 'rotation_quaternion', 'rotation_axis_angle', 'scale',
+                 'delta_location', 'delta_rotation_euler', 'delta_rotation_quaternion', 'delta_scale')
+        try:
+            snapshots = [(ob, ob.rotation_mode, {p: tuple(getattr(ob, p)) for p in props})
+                         for ob in context.selected_editable_objects]
+        except Exception as exc:
+            self.report({'WARNING'}, 'Could not snapshot transforms: ' + str(exc))
+            return {'CANCELLED'}
+        try:
+            for op in (bpy.ops.object.location_clear, bpy.ops.object.rotation_clear, bpy.ops.object.scale_clear):
+                if 'FINISHED' not in op('EXEC_DEFAULT', False, clear_delta=False):
+                    raise RuntimeError('A transform reset did not finish')
+        except Exception as exc:
+            failed = []
+            for ob, mode, values in snapshots:
+                try:
+                    if ob.rotation_mode != mode:
+                        ob.rotation_mode = mode
+                    # Restore only changed channels; do not write untouched linked/read-only values.
+                    for p, value in values.items():
+                        try:
+                            if tuple(getattr(ob, p)) != value:
+                                setattr(ob, p, value)
+                        except Exception as restore_exc:
+                            failed.append(str(restore_exc))
+                except Exception as restore_exc:
+                    failed.append(str(restore_exc))
             redraw_gizmo_viewports(None, context)
-            return {'FINISHED'}
-        return {'CANCELLED'}
+            if failed:
+                # Preserve native undo as the last recovery route if rollback itself fails.
+                self.report({'ERROR'}, 'Reset rollback incomplete; use Undo: ' + str(exc))
+                return {'FINISHED'}
+            self.report({'WARNING'}, 'Reset cancelled; original transforms restored: ' + str(exc))
+            return {'CANCELLED'}
+        redraw_gizmo_viewports(None, context)
+        return {'FINISHED'}
 
 
 def draw_object_transform_reset(layout, context):
@@ -7200,9 +7256,20 @@ def rollback_registration():
     _preview_overlay = None
 
 
+def check_legacy_component_conflict():
+    for name in bpy.context.preferences.addons.keys():
+        leaf = name.rsplit('.', 1)[-1].lower().replace('-', '_')
+        if leaf in {'fast_component_transform', 'fastcomponenttransform'}:
+            raise RuntimeError('Normal Align includes Fast Component Transform. Disable the standalone add-on before enabling Normal Align.')
+    if (getattr(bpy.types.Scene, 'normal_align_component_step', None) is not None
+            or getattr(bpy.types, 'MESH_OT_normal_align_component_transform', None) is not None):
+        raise RuntimeError('Normal Align component registration already exists. Disable the conflicting add-on or restart Blender before enabling Normal Align.')
+
+
 def register():
     if _registration_cleanup:
         return
+    check_legacy_component_conflict()
     try:
         _register_impl()
     except Exception:
@@ -7395,16 +7462,23 @@ def _register_impl():
         _registration_cleanup.append(lambda handlers=handlers, callback=callback: handlers.remove(callback) if callback in handlers else None)
 
 
+def cleanup_active_previews():
+    for preview in tuple(_edit_previews.values()):
+        preview.invalidated = True
+        try:
+            preview.restore_source(update=True)
+        except Exception as exc:
+            print('Normal Align preview cleanup:', exc)
+    _edit_previews.clear()
+    component.cancel_active_previews()
+    clear_matcaps()
+
+
 def unregister():
     global _history_started, _history_draw_pending
     _history_started = _history_draw_pending = None
     try:
-        for preview in tuple(_edit_previews.values()):
-            try:
-                preview.restore_source(update=True)
-            except Exception as exc:
-                print('Normal Align preview cleanup:', exc)
-        _edit_previews.clear()
+        cleanup_active_previews()
         _preview_surface_shaders.clear()
         _idle_profile.clear()
         _post_commit_timing.clear()

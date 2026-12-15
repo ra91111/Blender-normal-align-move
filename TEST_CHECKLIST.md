@@ -10,7 +10,7 @@ Run in Blender 4.5 LTS and the installed 5.x version, on a fresh test file. Test
 - Confirm the outer white ring is absent in both modes (including Fast Transform); verify colored rotation rings, center drag, uniform scale and cage picking.
 - Check Object Mode Direct Grab, cage, Flip Pivot, normal alignment and native transforms for regressions.
 - Test Object Mode Auto / Face oblique scaling with a live Subdivision Surface modifier (Catmull–Clark and Simple; levels 1–3, creases and custom normals where applicable). Compare evaluated positions against the original evaluated vertices transformed around the saved face/cage anchor. Check modifier order/settings, base topology, UVs, linked duplicates, Esc and undo/redo. Test Weighted Normal, Bevel and Boolean with Keep Modifier; compare the exact evaluated preview. Repeat with Auto Apply and record any reevaluation changes on release. Test drag responsiveness at high subdivision levels.
-- Validate the ZIP with `blender --command extension validate normal_align-2.0.84.zip`; enable, disable, re-enable.
+- Validate the ZIP with `blender --command extension validate normal_align-2.0.85.zip`; enable, disable, re-enable.
 
 No test above has been run in Blender in this environment.
 
@@ -71,3 +71,19 @@ Optional headless Geometry Nodes regression test (not a gizmo interaction test):
 ## Reset Transforms (2.0.84)
 
 - In Object Mode Settings and optional sidebar, exercise each button on one and multiple selected objects; check unselected objects and delta transforms remain unchanged. Test Euler, quaternion and axis-angle rotation, locked channels, parenting, linked meshes and modifiers. Compare with native Alt+G/R/S. Verify Reset All undoes in one step and the grabbed-face gizmo updates. Confirm no reset controls in Edit Mode and disabled controls with no editable selection.
+
+## Stability & resource management (2.0.85)
+
+- Run `blender -b --factory-startup --python-exit-code 1 --python TEST_STABILITY_RUNTIME.py` in 4.5 and 5.3. Run the existing affine runtime test separately.
+- With Shaded + Hide Original, test regular and Fast Transform drags, Esc, Tab (cancel without switching mode), window deactivation, undo/redo, and extension disable/re-enable. Test original hidden elements and selection history, multi-object editing, soft radius changes, and forced mode switch in a disposable scene. Verify no unintended hidden elements.
+- Test MatCap repeated drags and MatCap switching; check image datablock counts and cleanup on file changes/deactivation. Test studio light, wire and overlay modes.
+- Test preflight with the standalone Fast Component Transform enabled, then disable it and enable Normal Align. Confirm the conflicting extension is not modified.
+- Repeat Reset All with selected objects in Euler, quaternion and axis-angle modes, locks, delta transforms and undo.
+- Repeat the prior Bounding Box, Opposite Face, Z quarter-turn and rotation lock checks. Record actual Blender version and outcome; do not mark simulated checks as runtime passes.
+
+
+## 2.0.86 Opposite Contact
+
+- In Object and Edit Mode, grab an asymmetric box on each side. Toggle Opposite Face before dragging, then toggle X during the drag and F9 afterward. Cycle all seven alignment presets.
+- Verify exact target XYZ remains exact; explicit signed axis modes reverse the signed axis while preserving heading. Position Only and full lock preserve orientation.
+- Check offset/contact, Z quarter-turn (Object Mode), partial locks, Fast Transform, repeated X, cancel and undo. Compare with non-box legacy flip.

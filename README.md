@@ -1,4 +1,4 @@
-# Normal Align 2.0.84
+# Normal Align 2.0.86
 
 ![Normal Align — Move, Snap, Align to Surface](docs/assets/featured-image.png)
 
@@ -15,7 +15,7 @@ Choose **Alignment → Position Only** or enable **Lock Rotation** with all thre
 
 ## Installation
 
-In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.84.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
+In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.86.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Normal Align now checks for known conflicting registrations before enabling. Restart Blender if an earlier installation failed partway through registration.
 
 Open the 3D Viewport toolbar (`T`) and activate **Normal Align**, located near the Transform tool.
 
@@ -27,7 +27,7 @@ The large white view-axis rotation ring is omitted in both modes. The three colo
 
 ## Shared alignment settings
 
-Both Object and Edit Mode expose **Alignment** and **Settings** in the Normal Align tool header. Settings and F9 after a successful custom surface alignment use the same order: alignment preset, relevant axes, Align Surface Heading, Oppose Normals, Twist, Surface Offset, Up / Down, Left / Right, and Flip Axis 180°. Fast Component Transform also supports these F9 controls. Free movement and vertex-only snapping retain their own relevant controls. Native Move remains Blender’s own operator.
+Both Object and Edit Mode expose **Alignment** and **Settings** in the Normal Align tool header. Settings and F9 after a successful custom surface alignment use the same order: alignment preset, relevant axes, Align Surface Heading, Oppose Normals, Twist, Surface Offset, Up / Down, Left / Right, and Opposite Contact (X) for Bounding Box grabs (Flip Axis 180° for other grabs). Fast Component Transform also supports these F9 controls. Free movement and vertex-only snapping retain their own relevant controls. Native Move remains Blender’s own operator.
 
 ## Object Mode
 
@@ -43,7 +43,9 @@ Both Object and Edit Mode expose **Alignment** and **Settings** in the Normal Al
 
 The Grab and Target tool-header dropdowns use compact widths; the Settings popover retains the full-width controls and all choices. The Object Mode header uses the short label **Transform** for Transform Only. The separate Native preset is available in Settings and the Normal Align sidebar, not in the tool header.
 
-**X — Flip Axis 180°:** during surface placement, flip the object and move its actual opposite mesh support onto the target plane. The correction follows the target normal and respects Surface Offset. Press X again to return to the original grab contact. The grabbed-face frame remains stored, the object origin is not edited, and F9 Flip Axis uses the same correction. The evaluated mesh vertices determine the contact plane, avoiding the extra gap from a projected bounding box. Invalid or empty evaluated geometry falls back to the bounding box. Edit Mode flip behavior is unchanged.
+**X — Opposite Contact (Bounding Box):** while placing a bounding box, X (or the F9 Opposite Contact checkbox) switches the frozen source face before solving alignment. Face-based and Auto Axis modes align the opposite outward normal, preserving the selected heading strategy. Explicit Local Axis, Local Up and World Axis modes reverse the selected signed axis while retaining their heading strategy. Match Target XYZ retains its exact target orientation; it cannot simultaneously perform an additional 180° rotation. Position Only and full rotation locks retain orientation. The support plane and Surface Offset remain valid, and manual pitch/yaw and Z rotation are separate adjustments. The initial Opposite Face grab toggle remains independent; X switches from whichever face was grabbed.
+
+**X — Flip Axis 180° (other grabs):** during surface placement, flip the object and move its actual opposite mesh support onto the target plane. The correction follows the target normal and respects Surface Offset. Press X again to return to the original grab contact. The grabbed-face frame remains stored, the object origin is not edited, and F9 Flip Axis uses the same correction. The evaluated mesh vertices determine the contact plane, avoiding the extra gap from a projected bounding box. Invalid or empty evaluated geometry falls back to the bounding box. Non-box Edit Mode flip behavior is unchanged.
 
 New scenes default to Gizmo and Combined enabled, Grab: Face, Target: Face, Auto / Face orientation, Surface + Face Edges alignment, Align Surface Heading and Oppose Normals enabled, zero offsets and rotations, and Cage and Transform Only disabled. Gizmo size defaults to 100% and thickness to 1.0 in both modes, with independent preferences. Surface + Face Edges, Align Surface Heading and Oppose Normals are also the defaults for Edit Mode and general Object Mode alignment. Existing explicitly saved preferences remain unchanged. Pivot Up and Lock Corners are available in Object Mode Settings rather than the tool header. Pivot Up is relevant to non-face/non-box grab modes; Lock Corners is shown when Combined and Cage are enabled. The Snap button reflects Blender’s own scene magnet setting, which is not overwritten. Existing saved scene settings are preserved.
 
@@ -151,7 +153,7 @@ Run the interactive checklist in Blender before publishing. To build and validat
 
 ```sh
 blender --command extension build
-blender --command extension validate normal_align-2.0.84.zip
+blender --command extension validate normal_align-2.0.86.zip
 ```
 
 Repository-only artwork, CI configuration and test files are excluded from the extension build.
@@ -163,3 +165,13 @@ Repository-only artwork, CI configuration and test files are excluded from the e
 - [Current toolbar icon (256 × 256 PNG)](docs/assets/icon.png)
 
 The promotional images are illustrations from earlier versions, not screenshots of every current control.
+
+## Stability smoke tests (2.0.85)
+
+Run in a disposable factory-startup Blender session, not a production scene:
+
+```sh
+blender -b --factory-startup --python-exit-code 1 --python TEST_STABILITY_RUNTIME.py
+```
+
+The smoke test checks live BMesh and Object Mode recovery of preview flags, preservation of previously hidden vertices, and native Reset All with locks and deltas. It does not exercise actual mouse events or GPU drawing. See TEST_CHECKLIST.md for interactive testing. The static suite passed 52 tests; Blender runtime testing remains pending. If source recovery refuses a changed topology, inspect the system console and review visibility before continuing.

@@ -16,9 +16,10 @@ from gpu_extras.batch import batch_for_shader
 from bpy.props import EnumProperty, FloatVectorProperty, BoolProperty, BoolVectorProperty, IntProperty, FloatProperty, StringProperty
 
 from .performance import evaluated_ray_candidate, ray_intersects_bounds
+from .preview_resources import VisibilitySnapshot, restore_visibility, acquire_matcap, release_matcap
 from . import EDIT_ALIGNMENT_ITEMS, AXIS_ITEMS as ALIGN_AXIS_ITEMS, UP_AXIS_ITEMS, WORLD_AXIS_ITEMS
 
-VERSION = '2.0.84'
+VERSION = '2.0.86'
 _active = {}
 _shader = None
 _slide_shader = None
@@ -210,7 +211,7 @@ class PatchPreview:
         self.weights=weights or {}; self.rotation_data=(0.,0.,0.,0.,0.,0.,1.,0.)
         self.transform=Matrix.Identity(4); self.failed=False; self.hidden=[]
         self.regions={}
-        self.shader=shader(slide_rails is not None); self.batches=[]; self.surface=None; self.matcap_image=None; self.matcap_texture=None
+        self.shader=shader(slide_rails is not None); self.batches=[]; self.surface=None; self.matcap_key=None; self.matcap_texture=None
         self.transform_buffer=gpu.types.GPUUniformBuf(gpu.types.Buffer('FLOAT',24,[float(i==j) for j in range(4) for i in range(4)]+list(self.rotation_data)))
         facepos=[]; faceweights=[]; facenormals=[]; faceflat=[]; facecolors=[]; faceparams=[]; edgepos=[]; edgeweights=[]; points=[]; pointweights=[]; plans=[]
         face_rails=[]; edge_rails=[]; point_rails=[]
@@ -292,11 +293,7 @@ class PatchPreview:
                     light=getattr(shading,'selected_studio_light',None)
                     if light is None: light=c.preferences.studio_lights.get(shading.studio_light)
                     if light is None or not light.path: raise ValueError('MatCap image unavailable')
-                    # No writes to the original material or mesh. A transient image
-                    # supplies the texture and is removed when this preview ends.
-                    self.matcap_image=bpy.data.images.load(light.path,check_existing=False)
-                    self.matcap_texture=gpu.texture.from_image(self.matcap_image)
-                    if self.matcap_texture is None: raise ValueError('MatCap GPU texture unavailable')
+                    self.matcap_key,self.matcap_texture=acquire_matcap(light.path)
                 self.surface=(face_shader,batch_for_shader(face_shader,'TRIS',attributes({'position':facepos,'weight':faceweights,'normal':facenormals,'faceNormal':faceflat,'color':facecolors,'params':faceparams},face_rails)))
                 data=surface_buffer_data(c,self.transform,self.lights,self.rotation_data)
                 self.surface_buffer=gpu.types.GPUUniformBuf(gpu.types.Buffer('FLOAT',len(data),data))
@@ -309,7 +306,7 @@ class PatchPreview:
             hide_started=perf_counter()
             try:
                 for ob,bm,flags,history,active_face in plans:
-                    self.hidden.append((ob,bm,flags,history,active_face))
+                    self.hidden.append(VisibilitySnapshot(ob,bm,flags,history,active_face))
                     for el,was_selected in flags:
                         if was_selected: el.select=False
                         el.hide=True
@@ -320,31 +317,20 @@ class PatchPreview:
                     drag_timing('component source hide mesh update',update_started)
                 drag_timing('component source hide total',hide_started)
             except Exception:
-                self.restore(True)
+                if not self.restore(True):
+                    from .preview_resources import VisibilityRecoveryError
+                    raise VisibilityRecoveryError('Source visibility recovery failed; transform cancelled')
                 raise
     def release_matcap(self):
         self.matcap_texture=None
-        image=self.matcap_image; self.matcap_image=None
-        if image is not None:
-            try: bpy.data.images.remove(image)
-            except (ReferenceError,RuntimeError): pass
+        key,self.matcap_key=self.matcap_key,None
+        release_matcap(key)
     def restore(self,update=True):
         self.release_matcap()
-        pending=self.hidden; self.hidden=[]
-        for ob,bm,flags,history,active_face in pending:
-            try:
-                if not bm.is_valid: continue
-                for el,was_selected in flags:
-                    if el.is_valid: el.hide=False
-                for el,was_selected in reversed(flags):
-                    if el.is_valid: el.select=was_selected
-                bm.select_history.clear()
-                for el in history:
-                    if el.is_valid and el.select and not el.hide: bm.select_history.add(el)
-                bm.faces.active=active_face if active_face is not None and active_face.is_valid else None
-                if update: bmesh.update_edit_mesh(ob.data,loop_triangles=False,destructive=False)
-            except (ReferenceError,RuntimeError) as exc:
-                print('Fast Component Transform visibility restoration:',exc)
+        pending,self.hidden=self.hidden,[]
+        failures=restore_visibility(pending,update)
+        if failures: self.failed=True
+        return not failures
     def draw(self,c):
         old_depth=gpu.state.depth_test_get(); old_mask=gpu.state.depth_mask_get(); old_blend=gpu.state.blend_get()
         try:
@@ -804,7 +790,8 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
         try:
             return PatchPreview(c,self.snapshots,self.weights,shaded_override=shaded)
         except Exception as exc:
-            if not shaded: raise
+            from .preview_resources import VisibilityRecoveryError
+            if not shaded or isinstance(exc, VisibilityRecoveryError): raise
             print('Normal Align: shaded preview unavailable, using wireframe:',exc)
             self.report({'WARNING'},'Shaded preview unavailable; using fast wireframe')
             return PatchPreview(c,self.snapshots,self.weights,shaded_override=False)
@@ -822,10 +809,14 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
             self.align_surface.exclude_moving(self.snapshots)
     def resize_radius(self,c,e):
         old=self.soft_radius
-        self.preview.restore(True); self.preview=None
+        if not self.preview.restore(True):
+            raise RuntimeError('Source visibility recovery failed; transform cancelled')
+        self.preview=None
         self.soft_radius=max(1e-5,min(5000.,old*(1.1 if e.type in {'WHEELDOWNMOUSE','PAGEDOWN'} else 1./1.1)))
         try: self.prepare_preview(c); self.preview=self.make_preview(c)
-        except Exception:
+        except Exception as exc:
+            from .preview_resources import VisibilityRecoveryError
+            if isinstance(exc, VisibilityRecoveryError): raise
             self.soft_radius=old; self.prepare_preview(c); self.preview=self.make_preview(c)
             self.report({'WARNING'},'Influence radius too large for fast preview')
         self.sync_preview(); self.header(c,e); self.area.tag_redraw()
@@ -1137,8 +1128,8 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
     def cleanup(self,update=True):
         preview=getattr(self,'preview',None)
         if preview is not None:
-            try: preview.restore(update)
-            except (ReferenceError,RuntimeError) as exc: print('Fast Component Transform restore:',exc)
+            if not preview.restore(update):
+                self._visibility_failed=True
         # Redo operators can remain resident. Release GPU batches, large BVHs
         # and evaluated dependency graph references as soon as the drag ends.
         self.preview=None
@@ -1152,8 +1143,10 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
         self.cleanup()
         self.restore_direct_selection(c)
     def modal(self,c,e):
+        if getattr(self, '_preview_invalidated', False):
+            return {'CANCELLED'}
         try:
-            if c.mode!='EDIT_MESH' or c.area!=self.area or e.type=='WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE'} and e.value=='PRESS'):
+            if c.mode!='EDIT_MESH' or c.area!=self.area or e.type=='WINDOW_DEACTIVATE' or (e.type in {'ESC','RIGHTMOUSE','TAB'} and e.value=='PRESS'):
                 self.cancel(c); return {'CANCELLED'}
             if self.preview.failed:
                 self.cancel(c); self.report({'WARNING'},'GPU preview failed; use the native transform tool'); return {'CANCELLED'}
@@ -1169,6 +1162,9 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
                 release_started=perf_counter()
                 regions=self.preview.regions
                 self.cleanup(update=not changed)
+                if getattr(self, '_visibility_failed', False):
+                    self.report({'ERROR'}, 'Source visibility could not be restored; transform cancelled')
+                    return {'CANCELLED'}
                 if self.soft_enabled:
                     c.scene.normal_align_component_radius=self.soft_radius
                     if hasattr(c.scene.tool_settings,'proportional_size'):
@@ -1325,14 +1321,19 @@ def register():
         raise
 
 
-def unregister():
-    global _handler,_shader,_slide_shader
+def cancel_active_previews():
     for owner in list(_active.values()):
+        owner._preview_invalidated = True
         try:
             owner.cleanup()
         except Exception as exc:
             print('Normal Align component preview cleanup:', exc)
     _active.clear()
+
+
+def unregister():
+    global _handler,_shader,_slide_shader
+    cancel_active_previews()
     while _component_cleanup:
         try:
             _component_cleanup.pop()()

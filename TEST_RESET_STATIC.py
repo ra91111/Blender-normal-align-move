@@ -24,7 +24,10 @@ class ResetTests(unittest.TestCase):
         self.cls = env[cls.name]
         self.draw = env[fn.name]
         self.op = self.cls(); self.op.report = Mock()
-        self.ctx = NS(mode='OBJECT', selected_editable_objects=[object(),object()])
+        self.props = dict(location=(1,2,3), rotation_euler=(.1,.2,.3), rotation_quaternion=(1,0,0,0),
+                          rotation_axis_angle=(.3,1,0,0), scale=(2,3,4), delta_location=(.1,.2,.3),
+                          delta_rotation_euler=(.2,.3,.4), delta_rotation_quaternion=(1,0,0,0), delta_scale=(1,2,3))
+        self.ctx = NS(mode='OBJECT', selected_editable_objects=[NS(rotation_mode='XYZ',**self.props),NS(rotation_mode='QUATERNION',**self.props)])
 
     def test_all(self):
         self.assertTrue(self.cls.poll(self.ctx))
@@ -39,9 +42,19 @@ class ResetTests(unittest.TestCase):
         self.ops.scale_clear.poll.return_value=False
         self.assertFalse(self.cls.poll(self.ctx))
 
-    def test_partial_reset_keeps_undo(self):
-        self.ops.rotation_clear.side_effect=RuntimeError('test')
-        self.assertEqual(self.op.execute(self.ctx),{'FINISHED'})
+    def test_partial_reset_rolls_back(self):
+        def clear_location(*args, **kwargs):
+            for ob in self.ctx.selected_editable_objects: ob.location=(0,0,0)
+            return {'FINISHED'}
+        def fail_rotation(*args, **kwargs):
+            self.ctx.selected_editable_objects[0].rotation_euler=(0,0,0)
+            self.ctx.selected_editable_objects[1].rotation_quaternion=(0,1,0,0)
+            raise RuntimeError('test')
+        self.ops.location_clear.side_effect=clear_location
+        self.ops.rotation_clear.side_effect=fail_rotation
+        self.assertEqual(self.op.execute(self.ctx),{'CANCELLED'})
+        for ob in self.ctx.selected_editable_objects:
+            for prop, val in self.props.items(): self.assertEqual(getattr(ob, prop),val)
         self.ops.scale_clear.assert_not_called()
         self.op.report.assert_called_once()
 
@@ -50,7 +63,37 @@ class ResetTests(unittest.TestCase):
         self.ops.location_clear.return_value={'CANCELLED'}
         self.assertEqual(self.op.execute(self.ctx),{'CANCELLED'})
         self.ops.rotation_clear.assert_not_called()
-        self.redraw.assert_not_called()
+
+    def test_last_failure_rolls_back(self):
+        def clear_location(*a, **k):
+            for ob in self.ctx.selected_editable_objects: ob.location=(0,0,0)
+            return {'FINISHED'}
+        def clear_rotation(*a, **k):
+            for ob in self.ctx.selected_editable_objects: ob.rotation_euler=(0,0,0)
+            return {'FINISHED'}
+        def fail_scale(*a, **k):
+            self.ctx.selected_editable_objects[1].scale=(1,1,1)
+            return {'CANCELLED'}
+        self.ops.location_clear.side_effect=clear_location
+        self.ops.rotation_clear.side_effect=clear_rotation
+        self.ops.scale_clear.side_effect=fail_scale
+        self.assertEqual(self.op.execute(self.ctx),{'CANCELLED'})
+        for ob in self.ctx.selected_editable_objects:
+            for prop, val in self.props.items(): self.assertEqual(getattr(ob, prop),val)
+
+    def test_rollback_failure_keeps_undo(self):
+        class Locked(NS):
+            def __setattr__(self, name, value):
+                if name=='location' and getattr(self,'blocked',False): raise RuntimeError('read only')
+                super().__setattr__(name,value)
+        ob=Locked(rotation_mode='XYZ',**self.props)
+        self.ctx.selected_editable_objects=[ob]
+        def fail(*a,**k):
+            ob.location=(0,0,0); ob.blocked=True
+            return {'CANCELLED'}
+        self.ops.location_clear.side_effect=fail
+        self.assertEqual(self.op.execute(self.ctx),{'FINISHED'})
+        self.assertIn('rollback incomplete', self.op.report.call_args.args[1])
 
     def test_ui(self):
         layout=Mock(); col=layout.box.return_value.column.return_value
