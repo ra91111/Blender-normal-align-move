@@ -38,6 +38,11 @@ class Object(dict):
 
 class Scene(dict):
     is_editable = True
+    def is_property_set(self, name):
+        return name in self.explicit_properties
+
+    explicit_properties = frozenset('normal_align_v112_alignment' if k == 'alignment' else 'normal_align_v178_'+k
+                                    for k in ('alignment','flip','pitch','yaw','twist','offset','axis_flip'))
 
 class TestGrabPivots(unittest.TestCase):
     def setUp(self):
