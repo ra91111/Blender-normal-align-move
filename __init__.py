@@ -555,7 +555,7 @@ def draw_alignment_controls(layout, data, names=None, pivot_flip=None, box_grab=
     if mode == 'WORLD' and not twist_locked: prop('world_axis', 'World Heading Axis')
     if mode == 'SURFACE' and not twist_locked: prop('align_heading', 'Align Surface Heading')
     if mode not in {'UPRIGHT', 'WORLD'}:
-        prop('flip', 'Oppose Normals')
+        prop('flip', 'Oppose Normals (Alt+X)')
         if pivot_flip: layout.prop(data, pivot_flip, text='Oppose Pivot Normals')
     for name, label in (('twist','Twist'), ('offset','Surface Offset'),
                         ('pitch','Up / Down'), ('yaw','Left / Right'), ('axis_flip','Opposite Contact (X)')):
@@ -1257,7 +1257,9 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             if e.type=='RIGHT_ARROW': self.yaw += math.pi/2
             if e.type=='UP_ARROW': self.pitch += math.pi/2
             if e.type=='DOWN_ARROW': self.pitch -= math.pi/2
-            if e.type=='X': self.axis_flip=not self.axis_flip
+            if e.type=='X' and not getattr(e, 'is_repeat', False):
+                if e.alt: self.flip=not self.flip
+                else: self.axis_flip=not self.axis_flip
             if e.type=='R':
                 self.pitch=0; self.yaw=0; self.axis_flip=False; self.twist=0
         if e.type=='F' and e.value=='PRESS' and not position_only_alignment(self): self.flip=not self.flip
@@ -3273,7 +3275,9 @@ class MESH_OT_normal_align_edit(bpy.types.Operator):
             self.started = True
         if e.value == 'PRESS' and not position_only_alignment(self):
             if e.type == 'F': self.flip = not self.flip
-            elif e.type == 'X': self.axis_flip = not self.axis_flip
+            elif e.type == 'X' and not getattr(e, 'is_repeat', False):
+                if e.alt: self.flip = not self.flip
+                else: self.axis_flip = not self.axis_flip
             elif e.type == 'R': self.pitch = self.yaw = self.twist = 0; self.axis_flip = False
             elif e.type == 'LEFT_ARROW': self.yaw -= math.pi/2
             elif e.type == 'RIGHT_ARROW': self.yaw += math.pi/2
