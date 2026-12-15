@@ -23,6 +23,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/blender
+          key: blender-linux-x64-5.3.0-v1
       - run: bash ci/fetch-blender.sh 5.3.0 "$RUNNER_TEMP/blender"
       - name: Build and validate candidate
         run: |
@@ -44,6 +48,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/blender
+          key: blender-linux-x64-${{ matrix.blender }}-v1
       - run: bash ci/fetch-blender.sh '${{ matrix.blender }}' "$RUNNER_TEMP/blender"
       - uses: actions/download-artifact@v7
         with:
