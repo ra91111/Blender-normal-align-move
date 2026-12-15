@@ -8,3 +8,6 @@ Thumbs.db
 .venv/
 .pytest_cache/
 *.zip
+
+# Known-good migration test fixture
+!/ci/fixtures/normal_align-2.0.87.zip

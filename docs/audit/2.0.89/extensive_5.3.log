@@ -1,0 +1,8 @@
+PASS: 540 actual installed object operator executions, 540 Edit Mode solver cases using real mathutils (0.41s)
+PASS: 10 actual Flip Pivot operator executions for all five modes; object matrix unchanged
+PASS: multi-object reset with Euler, quaternion and axis-angle rotations
+PASS: real BMesh transform 66,564 vertices; 11.2 ms including update (not interactive latency)
+EXTENSIVE_RUNTIME_PASS
+Blender 5.3.0 (hash 02f0899d78e3 built 2026-11-10 01:31:18)
+
+Blender quit

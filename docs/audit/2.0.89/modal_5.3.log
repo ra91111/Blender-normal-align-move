@@ -1,0 +1,7 @@
+Coordinates (370, 442) (682, 432)
+Traceback (most recent call last):
+  File "/mnt/data/normal_align_audit_2.0.89/TEST_MODAL_RUNTIME.py", line 27, in tick
+    ob=state['ob'];assert ob.location.x>1,('drag failed',tuple(ob.location)); state['pre_x']=ob.matrix_world.copy();event('X','PRESS')
+                          ^^^^^^^^^^^^^^^
+AssertionError: ('drag failed', (-3.0, 0.0, 1.5))
+MODAL_RUNTIME_FAIL

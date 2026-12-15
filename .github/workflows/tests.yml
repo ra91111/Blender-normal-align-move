@@ -1,4 +1,4 @@
-name: Static regression tests
+name: Blender release gate
 on:
   push:
   pull_request:
@@ -15,9 +15,83 @@ jobs:
           python-version: '3.13'
           cache: pip
           cache-dependency-path: requirements-test.txt
-      - name: Install test dependencies
-        run: python -m pip install -r requirements-test.txt
-      - name: Check Python syntax
-        run: python -m compileall -q .
-      - name: Run static regression tests
-        run: python -m unittest discover -p 'TEST_*_STATIC.py' -v
+      - run: python -m pip install -r requirements-test.txt
+      - run: python -m compileall -q .
+      - run: python -m unittest discover -p 'TEST_*_STATIC.py' -v
+  build-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ci/fetch-blender.sh 5.3.0 "$RUNNER_TEMP/blender"
+      - name: Build and validate candidate
+        run: |
+          mkdir -p "$RUNNER_TEMP/candidate"
+          "$RUNNER_TEMP/blender/blender" --command extension build --source-dir . --output-dir "$RUNNER_TEMP/candidate"
+          "$RUNNER_TEMP/blender/blender" --command extension validate "$RUNNER_TEMP/candidate/"*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-not-yet-approved
+          path: ${{ runner.temp }}/candidate/*.zip
+          if-no-files-found: error
+  blender-runtime:
+    needs: build-candidate
+    strategy:
+      fail-fast: false
+      matrix:
+        blender: ['4.5.0', '5.3.0']
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ci/fetch-blender.sh '${{ matrix.blender }}' "$RUNNER_TEMP/blender"
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-not-yet-approved
+          path: ${{ runner.temp }}/candidate
+      - name: Install virtual-display and OpenGL runtime dependencies
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth x11-utils libxtst6 libgl1-mesa-dri
+      - name: Real Blender extension installation, reinstall, migration, operators and GPU tests
+        run: bash ci/test-installed.sh "$RUNNER_TEMP/blender/blender" "$RUNNER_TEMP/candidate/"*.zip
+      - name: Real Blender API regression suites
+        run: |
+          for test in TEST_*_RUNTIME.py; do
+            "$RUNNER_TEMP/blender/blender" -b --factory-startup --python-exit-code 1 --python "$test"
+          done
+  verified-release:
+    needs: [static-tests, blender-runtime]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-not-yet-approved
+          path: verified
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-extension
+          path: verified/*.zip
+          if-no-files-found: error
+  release-draft:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: verified-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-extension
+          path: verified
+      - name: Verify tag and create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, tomllib, zipfile
+          [p] = pathlib.Path('verified').glob('*.zip')
+          with zipfile.ZipFile(p) as z:
+              version = tomllib.loads(z.read('blender_manifest.toml').decode())['version']
+          assert os.environ['GITHUB_REF_NAME'] == 'v' + version, 'Release tag and manifest do not match'
+          PY
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Normal Align $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md verified/*.zip

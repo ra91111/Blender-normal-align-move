@@ -93,3 +93,23 @@ Optional headless Geometry Nodes regression test (not a gizmo interaction test):
 - In Object Mode repeat the asymmetric prop placement with Surface Point, Vertex, Object Origin and Face; toggle X and cycle all seven presets in F9. Check each contact, heading, signed local axis, exact Match Target XYZ, Position Only and full locks.
 - Check normal placement after toggling X off, manual pitch/yaw, Z quarter-turn and Surface Offset. Verify Bounding Box and its independent Opposite Face toggle still work.
 - Repeat in Edit Mode and Fast Transform via Settings and F9. Check edge and vertex alignment, vertex translation-only behavior, and original Fast Transform axis constraints. The frozen selection bounds may leave a gap on irregular geometry; measure drag startup on dense selections.
+
+## 2.0.88 Flip Pivot and persistent grab modes
+
+- In Object Mode with Combined enabled, click a Surface Point, Vertex, Face and Bounding Box contact on an asymmetric mesh; toggle Flip Pivot on/off in each mode. Verify the object's transform and actual origin do not change on toggle. Switch modes and back; each pivot and flip state should be independent.
+- In Object Origin mode, test each signed Pivot Up axis with an off-center object origin. Flip, then center-ring drag using Position Only; the displayed pivot should reach the target. Change Pivot Up and confirm the old flip is inactive.
+- With a new object and no saved geometry pivot, drag the center ring in each geometry grab mode: expect a message, not an origin-placement override. Click the mesh and retry. With Combined disabled, choose Object Origin for center-ring placement or use direct mesh grab.
+- Cycle all seven alignment presets, enable native vertex snapping and Ctrl, and check that the source grab mode remains selected. Toggle X and Bounding Box Opposite Face independently. Verify offsets, Z quarter-turn, rotation locks and F9.
+- Test local/global/Auto Face orientation, multi-selection, mirrored and nonuniform scales, cages, affine modifier Keep/Auto Apply and linked duplicates. Confirm all remembered pivots follow scaling and Esc/Ctrl+Z restores them. Test existing scenes saved in each of the two prior settings banks and with legacy face/box pivot data.
+
+## 2.0.89 registration and update release gate
+
+- [ ] Run `TEST_ENABLE_RUNTIME.py` with Blender 4.5 and 5.3 in disposable factory-startup sessions.
+- [ ] Validate the install ZIP using `blender --command extension validate`.
+- [ ] Install the ZIP from Preferences on a clean profile; disable and re-enable.
+- [ ] Reinstall over 2.0.87/2.0.88 in a test profile; restart Blender; verify no registration errors or duplicate toolbar entries.
+- [ ] Open a copy of an older blend file with non-default Surface Point/Vertex alignment settings; verify migration, then change settings and reopen to confirm they are preserved.
+- [ ] Test all five Object Mode grab types, Flip Pivot, X opposite contact, center-ring dragging, cage scaling and undo.
+- [ ] Run the existing stability and affine runtime tests, then the interactive checklist.
+
+Static tests are required but insufficient; do not mark a version release-ready until the relevant Blender runtime and interactive checks pass.

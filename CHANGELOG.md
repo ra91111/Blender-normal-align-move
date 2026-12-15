@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.0.89 — Installation and Registration Fix
+
+- Fix `_RestrictData` missing `scenes` on installation, reinstall and add-on enable: do not migrate scene settings inside registration.
+- Defer shared Object Mode settings migration to a nonpersistent one-shot main-thread callback; retain the guarded file-load migration.
+- Cancel pending migration on disable or registration rollback. Preserve all five Flip Pivot modes and existing alignment settings.
+- Add six static registration lifecycle tests covering restricted data, re-enable, deferred migration, callback cleanup, partial registration failure and isolated scene errors. Add a real Blender enable/disable smoke test for local execution.
+- All 71 static tests passed; Blender runtime verification remains pending.
+
+## 2.0.88 — Flip Pivot for All Grab Modes
+
+- Extend Flip Pivot to Surface Point, Vertex and Object Origin, retaining Face and Bounding Box support.
+- Store independent per-object, per-grab local pivot and flip state. Click geometry to initialize the selected mode; Object Origin uses the configured signed Pivot Up axis.
+- Remove silent Object Origin and native source-vertex overrides. Native vertex snapping still controls target snapping. Uninitialized geometry modes show an informational message on center-ring placement instead of changing the selected grab mode.
+- Share Object Mode alignment, offset, twist and opposite-contact settings across all grab modes. Migrate the previously active settings bank in older scenes, leaving legacy Edit Mode properties intact.
+- Keep Flip Pivot separate from Opposite Contact (X) and Bounding Box Opposite Face. A new direct grab resets only that mode's flip; cancel restores prior pivot metadata. Center-ring placement uses the displayed effective pivot, including flipped Object Origin.
+- Update all remembered contacts and flipped points when exact affine scaling deforms evaluated geometry. Auto / Face uses the active grabbed object with a geometry pivot or flipped origin; explicit Local and Global keep their existing multi-selection behavior.
+- Add 9 simulated regression tests for pivot storage, toggling all five modes, legacy data, rollback, affine transformations, origin center-ring placement and settings migration. All 65 static tests passed. Blender runtime and interactive testing remain pending.
+
 ## 2.0.87 — Opposite Contact for All Grab Modes
 
 - Extend the 2.0.86 source-space alignment fix to Surface Point, Vertex, Object Origin and Face grabs, removing the remaining post-alignment X half-turn.

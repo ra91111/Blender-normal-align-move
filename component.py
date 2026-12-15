@@ -19,7 +19,7 @@ from .performance import evaluated_ray_candidate, ray_intersects_bounds
 from .preview_resources import VisibilitySnapshot, restore_visibility, acquire_matcap, release_matcap
 from . import EDIT_ALIGNMENT_ITEMS, AXIS_ITEMS as ALIGN_AXIS_ITEMS, UP_AXIS_ITEMS, WORLD_AXIS_ITEMS
 
-VERSION = '2.0.87'
+VERSION = '2.0.88'
 _active = {}
 _shader = None
 _slide_shader = None

@@ -20,7 +20,7 @@ from .affine_modifier import AffineDrag
 from .preview_resources import VisibilitySnapshot, restore_visibility, acquire_matcap, release_matcap, clear_matcaps
 from .performance import DisplayCache, RepeatSnapCache, evaluated_ray_candidate, ray_intersects_bounds
 
-ADDON_VERSION = "2.0.87"
+ADDON_VERSION = "2.0.89"
 # Developer-only navigation diagnostics, disabled in public builds.
 _PROFILE_IDLE = False
 
@@ -568,11 +568,61 @@ def draw_alignment_redo(layout, op, source_label):
     draw_alignment_controls(layout, op, box_grab=(getattr(op,'grab',None) == 'BOUNDS' or getattr(op,'redo_source_kind',None) == 'BOUNDS'))
 
 
+_OBJECT_SETTINGS_MIGRATED = '_normal_align_shared_object_settings_v1'
+
+
+def migrate_object_settings(scene):
+    if not scene.is_editable or scene.get(_OBJECT_SETTINGS_MIGRATED, False):
+        return
+    # Preserve the settings from whichever bank was active in an older file.
+    if scene.normal_align_v178_grab not in {'FACE', 'BOUNDS'}:
+        for name in ('alignment','flip','pitch','yaw','twist','offset','axis_flip'):
+            old = 'normal_align_v112_alignment' if name == 'alignment' else 'normal_align_v178_' + name
+            setattr(scene, 'normal_align_object_face_' + name, getattr(scene, old))
+    scene[_OBJECT_SETTINGS_MIGRATED] = True
+
+
+@bpy.app.handlers.persistent
+def migrate_object_settings_on_load(*_args):
+    # Blender exposes _RestrictData during add-on enable/reload. Never assume
+    # the scene collection exists, even if a callback is invoked unexpectedly.
+    scenes = getattr(bpy.data, 'scenes', None)
+    if scenes is None:
+        return
+    for scene in scenes:
+        try:
+            migrate_object_settings(scene)
+        except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError) as exc:
+            # Keep the migration marker unset on failure and let other scenes
+            # migrate. A subsequent file load or enable can retry this scene.
+            print('Normal Align: object settings migration failed:', exc)
+
+
+def migrate_object_settings_after_enable():
+    # One-shot main-thread callback, after Blender exits RestrictBlend.
+    # Returning None removes the timer; no persistent polling or redraw loop.
+    migrate_object_settings_on_load()
+    return None
+
+
+def cancel_object_settings_migration():
+    timers = bpy.app.timers
+    if timers.is_registered(migrate_object_settings_after_enable):
+        timers.unregister(migrate_object_settings_after_enable)
+
+
+def schedule_object_settings_migration():
+    # Install cleanup first so even a partial registration can roll back.
+    _registration_cleanup.append(cancel_object_settings_migration)
+    timers = bpy.app.timers
+    if not timers.is_registered(migrate_object_settings_after_enable):
+        timers.register(migrate_object_settings_after_enable, first_interval=0.0, persistent=False)
+
+
 def draw_scene_alignment(layout, scene, edit=False):
-    face = not edit and scene.normal_align_v178_grab in {'FACE', 'BOUNDS'}
-    prefix = 'normal_align_edit_' if edit else 'normal_align_object_face_' if face else 'normal_align_v178_'
+    prefix = 'normal_align_edit_' if edit else 'normal_align_object_face_'
     names = {name: prefix+name for name in ('flip','twist','offset','pitch','yaw','axis_flip')}
-    names.update(alignment='normal_align_edit_alignment' if edit else 'normal_align_object_face_alignment' if face else 'normal_align_v112_alignment',
+    names.update(alignment='normal_align_edit_alignment' if edit else 'normal_align_object_face_alignment',
                  normal_axis='normal_align_v178_axis', up_axis='normal_align_v180_up_axis',
                  world_axis='normal_align_v181_world_axis', align_heading='normal_align_v178_heading',
                  lock_rotation='normal_align_edit_lock_rotation' if edit else 'normal_align_object_lock_rotation',
@@ -942,7 +992,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
     pitch: FloatProperty(name='Up / Down', subtype='ANGLE', default=0)
     yaw: FloatProperty(name='Left / Right', subtype='ANGLE', default=0)
     axis_flip: BoolProperty(name='Opposite Contact (X)', default=False)
-    alignment: EnumProperty(name='Alignment', items=[('PIVOT','Pivot + Grabbed Face','Snap the existing origin and align the grabbed face outward to the target normal'),('SURFACE','Surface + Face Edges','Align picked normals and actual face edges without editing pivots'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Rotate whole object to match target local axes; picked normals may not match'),('POSITION','Position Only','Snap to the target without changing rotation') ], default='SURFACE')
+    alignment: EnumProperty(name='Alignment', items=[('PIVOT','Pivot + Grabbed Face','Snap the selected grab point and align the grabbed normal to the target normal'),('SURFACE','Surface + Face Edges','Align picked normals and actual face edges without editing pivots'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Rotate whole object to match target local axes; picked normals may not match'),('POSITION','Position Only','Snap to the target without changing rotation') ], default='SURFACE')
     normal_axis: EnumProperty(name='Source Normal Axis', items=AXIS_ITEMS, default='AUTO')
     up_axis: EnumProperty(name='Up Axis', items=UP_AXIS_ITEMS, default='+Z')
     world_axis: EnumProperty(name='World Heading Axis', items=WORLD_AXIS_ITEMS, default='+X')
@@ -1054,13 +1104,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
                 return {'PASS_THROUGH'}
         elif not self.source_editable(c.active_object) or not c.active_object.select_get():
             return {'PASS_THROUGH'}
-        self.flip=c.scene.normal_align_v178_flip
-        self.pitch=c.scene.normal_align_v178_pitch
-        self.yaw=c.scene.normal_align_v178_yaw
-        self.axis_flip=c.scene.normal_align_v178_axis_flip
-        self.twist=c.scene.normal_align_v178_twist
         self.snap_spin=0.0
-        self.offset=c.scene.normal_align_v178_offset
         self.object_name=c.active_object.name
         self.original=[v for row in c.active_object.matrix_world for v in row]
         # Freeze the evaluated local bounding box for modal updates and F9 redo.
@@ -1075,31 +1119,22 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
             self.flip_bounds = [v for corner in corners for v in corner]
         self.mode=c.scene.normal_align_v178_mode
         self.grab=c.scene.normal_align_v178_grab
-        self.alignment=c.scene.normal_align_v112_alignment
         self.lock_rotation=c.scene.normal_align_object_lock_rotation
         self.lock_rotation_axes=c.scene.normal_align_object_lock_rotation_axes
         self.normal_axis=c.scene.normal_align_v178_axis
         self.up_axis=c.scene.normal_align_v180_up_axis
         self.world_axis=c.scene.normal_align_v181_world_axis
         self.align_heading=c.scene.normal_align_v178_heading
-        self._saved_grab = self.grab
         self.auto_vertex_contact = False
-        # A direct vertex grab has priority over the Pivot alignment preset.
-        # The white center handle deliberately remains an origin grab.
+        # All Object Mode grabs share one alignment bank. Native vertex snap
+        # affects the target only; the explicitly selected source is authoritative.
+        for name in ('alignment','flip','pitch','yaw','twist','offset','axis_flip'):
+            setattr(self, name, getattr(c.scene, 'normal_align_object_face_'+name))
         face_frame = object_transform_face_frame(c) if self.pivot_drag else None
-        if self.grab in {'FACE', 'BOUNDS'} and (not self.pivot_drag or face_frame is not None):
-            # Face settings are independent of origin placement; the picked center stays the contact anchor.
-            for name in ('alignment','flip','pitch','yaw','twist','offset','axis_flip'):
-                setattr(self, name, getattr(c.scene, 'normal_align_object_face_'+name))
-        elif not self.pivot_drag and (self.grab == 'VERTEX' or object_vertex_snap_active(c.scene.tool_settings, e.ctrl)):
-            self.grab = 'VERTEX'
-        elif self.alignment == 'PIVOT':
-            self.grab = 'ORIGIN'
         self._region=c.region
         self._rv=c.region_data
         self._source=False
         self._face_anchor_before = None
-        self._face_flip_before = False
         self._face_anchor_touched = False
         self._valid=False
         self._last_mouse = None
@@ -1110,29 +1145,29 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         c.area.header_text_set('Normal Align: hold LMB on source, drag to target, release | Esc: cancel')
         # Toolbar invocation starts with the actual mouse press, not a second click.
         if self.pivot_drag:
-            # The center ring reuses the grabbed face if available; otherwise origin.
-            m = c.active_object.matrix_world.copy()
-            if face_frame is not None:
-                self.source_point = face_frame[0]
-                self.source_normal = face_frame[1].col[2]
-                self.source_tangent = face_frame[1].col[0]
-            elif self.grab == 'BOUNDS':
-                self.report({'INFO'}, 'Grab a bounding-box face first')
-                self.finish_overlay(c)
-                return {'CANCELLED'}
-            else:
-                self.grab = 'ORIGIN'
-                self.source_point = m.translation
-                axis = {'+X': (1,0,0), '-X': (-1,0,0), '+Y': (0,1,0), '-Y': (0,-1,0), '+Z': (0,0,1), '-Z': (0,0,-1)}.get(self.up_axis, (0,0,1))
-                self.source_normal = m.to_quaternion().normalized() @ Vector(axis)
-                self.source_tangent = m.to_quaternion().normalized() @ Vector(axis).orthogonal().normalized()
+            # Reuse the displayed pivot without silently switching source mode.
+            if face_frame is None:
+                if self.grab != 'ORIGIN':
+                    message = ('Pick geometry in the selected Grab mode first' if c.scene.normal_align_object_combined
+                               else 'Enable Combined or choose Object Origin for center-ring placement')
+                    self.report({'INFO'}, message)
+                    self.finish_overlay(c)
+                    return {'CANCELLED'}
+                face_frame = object_origin_frame(c.active_object, self.up_axis)
+                if face_frame is None:
+                    self.report({'WARNING'}, 'No usable object transform')
+                    self.finish_overlay(c)
+                    return {'CANCELLED'}
+            self.source_point = face_frame[0]
+            self.source_normal = face_frame[1].col[2]
+            self.source_tangent = face_frame[1].col[0]
             self.rotation_lock_basis = object_gizmo_rotation(c).to_quaternion().normalized()
             self._source = True
             self._drag_depth = Vector(self.source_point)
             wx, wy = drag_press(e)
             self._drag_bias = self._drag_depth - view3d_utils.region_2d_to_location_3d(self._region,self._rv,(wx-self._region.x,wy-self._region.y),self._drag_depth)
             self.free_point = self.source_point
-            c.area.header_text_set('Face pivot drag' if self.grab == 'FACE' else 'Origin pivot drag')
+            c.area.header_text_set(dict((a,b) for a,b,_ in GRAB_ITEMS)[self.grab] + ' pivot drag')
         elif e.type == 'LEFTMOUSE' and e.value in {'PRESS','CLICK_DRAG'}:
             self._initial_pick, self.auto_vertex_contact = pick_object_grab(
                 c, e, c.active_object, self.grab, self.mode, self._region, self._rv, drag_press(e))
@@ -1193,14 +1228,10 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
                 if result is not None:
                     self.source_point=obj.matrix_world.translation.copy() if self.grab == 'ORIGIN' else result[1]
                     self.source_normal=result[2]; self.source_tangent=result[3]
-                    if self.grab in {'FACE', 'BOUNDS'}:
-                        previous = obj.get(_OBJECT_FACE_ANCHOR)
-                        self._face_anchor_before = list(previous) if previous is not None else None
-                        self._face_flip_before = copy_opposite_pivot(obj)
-                        self._anchor_grab_before = obj.get(_OBJECT_ANCHOR_GRAB, 'FACE')
-                        original = Matrix([self.original[i:i+4] for i in range(0,16,4)])
-                        self._face_anchor_touched = remember_object_face(
-                            obj, original, self.source_point, self.source_normal, self.source_tangent, self.grab)
+                    self._face_anchor_before = snapshot_object_pivots(obj)
+                    original = Matrix([self.original[i:i+4] for i in range(0,16,4)])
+                    self._face_anchor_touched = remember_object_face(
+                        obj, original, self.source_point, self.source_normal, self.source_tangent, self.grab)
                     self.rotation_lock_basis = object_gizmo_rotation(c).to_quaternion().normalized()
                     self._source=True
                     self._drag_depth=Vector(self.source_point)
@@ -1305,24 +1336,11 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
     def restore(self,c,obj):
         obj.matrix_world=Matrix([self.original[i:i+4] for i in range(0,16,4)])
         if getattr(self, '_face_anchor_touched', False):
-            previous = self._face_anchor_before
-            if previous is None:
-                if _OBJECT_FACE_ANCHOR in obj:
-                    del obj[_OBJECT_FACE_ANCHOR]
-            else:
-                obj[_OBJECT_FACE_ANCHOR] = previous
-            if self._face_flip_before:
-                obj[_OBJECT_PIVOT_FLIPPED] = self._face_flip_before
-            elif _OBJECT_PIVOT_FLIPPED in obj:
-                del obj[_OBJECT_PIVOT_FLIPPED]
-            if self._anchor_grab_before == 'FACE':
-                if _OBJECT_ANCHOR_GRAB in obj: del obj[_OBJECT_ANCHOR_GRAB]
-            else:
-                obj[_OBJECT_ANCHOR_GRAB] = self._anchor_grab_before
+            restore_object_pivots(obj, self._face_anchor_before)
             self._face_anchor_touched = False
     def apply_free(self,c,obj):
         m=Matrix([self.original[i:i+4] for i in range(0,16,4)])
-        obj.matrix_world=Matrix.Translation(Vector(self.free_point)-(m.translation if self.grab == 'ORIGIN' else Vector(self.source_point))) @ m
+        obj.matrix_world=Matrix.Translation(Vector(self.free_point)-(m.translation if self.grab == 'ORIGIN' and not getattr(self, 'pivot_drag', False) else Vector(self.source_point))) @ m
     def quarter_rotation(self):
         n=Vector(self.target_normal).normalized()
         x=Vector(self.target_tangent)
@@ -1337,11 +1355,11 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         locked = position_only_alignment(self)
         spin = getattr(self, 'snap_spin', 0.0)
         if locked and self.grab != 'BOUNDS' and not spin:
-            anchor = m.translation if self.grab == 'ORIGIN' else self.source_point
+            anchor = m.translation if self.grab == 'ORIGIN' and not getattr(self, 'pivot_drag', False) else self.source_point
             obj.matrix_world = Matrix.Translation(position_only_delta(anchor, self.target_point, self.target_normal, self.offset)) @ m
             return
         sn=Vector(self.source_normal).normalized(); tn=Vector(self.target_normal).normalized()
-        p = m.translation.copy() if self.grab == 'ORIGIN' else Vector(self.source_point)
+        p = m.translation.copy() if self.grab == 'ORIGIN' and not getattr(self, 'pivot_drag', False) else Vector(self.source_point)
         opposite = self.axis_flip and not locked
         if opposite:
             if self.grab == 'BOUNDS' and self.flip_bounds_valid:
@@ -1403,7 +1421,7 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
                 target += tn * correction
         obj.matrix_world = Matrix.Translation(target) @ rotation.to_4x4() @ Matrix.Translation(-p) @ m
     def remember_settings(self,c):
-        if self.grab in {'FACE','BOUNDS'} and not self.pivot_drag:
+        if not self.pivot_drag:
             obj = bpy.data.objects.get(self.object_name)
             if obj is not None:
                 original = Matrix([self.original[i:i+4] for i in range(0,16,4)])
@@ -1414,28 +1432,12 @@ class OBJECT_OT_normal_align(bpy.types.Operator):
         c.scene.normal_align_v178_mode=self.mode
         c.scene.normal_align_object_lock_rotation=self.lock_rotation
         c.scene.normal_align_object_lock_rotation_axes=self.lock_rotation_axes
-        # Origin is a per-drag override, not a change to the saved mesh grab mode.
-        if not self.pivot_drag and (self.grab in {'FACE','BOUNDS'} or self.alignment != 'PIVOT'):
-            c.scene.normal_align_v178_grab=getattr(self,'_saved_grab',self.grab)
-        if self.grab in {'FACE','BOUNDS'}:
-            c.scene.normal_align_v178_heading=self.align_heading
-            c.scene.normal_align_v178_axis=self.normal_axis
-            c.scene.normal_align_v180_up_axis=self.up_axis
-            c.scene.normal_align_v181_world_axis=self.world_axis
-            for name in ('alignment','flip','pitch','yaw','twist','offset','axis_flip'):
-                setattr(c.scene, 'normal_align_object_face_'+name, getattr(self, name))
-            return  # Keep origin-based placement settings independent.
-        c.scene.normal_align_v112_alignment=self.alignment
         c.scene.normal_align_v178_axis=self.normal_axis
         c.scene.normal_align_v180_up_axis=self.up_axis
         c.scene.normal_align_v181_world_axis=self.world_axis
         c.scene.normal_align_v178_heading=self.align_heading
-        c.scene.normal_align_v178_flip=self.flip
-        c.scene.normal_align_v178_pitch=self.pitch
-        c.scene.normal_align_v178_yaw=self.yaw
-        c.scene.normal_align_v178_axis_flip=self.axis_flip
-        c.scene.normal_align_v178_twist=self.twist
-        c.scene.normal_align_v178_offset=self.offset
+        for name in ('alignment','flip','pitch','yaw','twist','offset','axis_flip'):
+            setattr(c.scene, 'normal_align_object_face_'+name, getattr(self, name))
     def execute(self,c):
         obj=bpy.data.objects.get(self.object_name)
         if obj is None or Vector(self.source_normal).length<1e-8 or (self.snapped and Vector(self.target_normal).length<1e-8):
@@ -5040,9 +5042,57 @@ _OBJECT_ANCHOR_GRAB = '_normal_align_anchor_grab'
 _OBJECT_PIVOT_FLIPPED = '_normal_align_opposite_pivot_v1'
 
 
-def copy_opposite_pivot(obj):
-    # Old scenes stored a boolean; new scenes store a mesh-local point.
-    value = obj.get(_OBJECT_PIVOT_FLIPPED, False)
+_OBJECT_GRAB_MODES = ('SURFACE', 'VERTEX', 'ORIGIN', 'FACE', 'BOUNDS')
+_OBJECT_ORIGIN_FLIP_AXIS = '_normal_align_origin_flip_axis_v1'
+
+
+def pivot_key(base, grab):
+    return base + '_' + grab.lower()
+
+
+def object_pivot_keys():
+    return (_OBJECT_FACE_ANCHOR, _OBJECT_ANCHOR_GRAB, _OBJECT_PIVOT_FLIPPED, _OBJECT_ORIGIN_FLIP_AXIS) + tuple(
+        pivot_key(base, mode) for mode in _OBJECT_GRAB_MODES
+        for base in (_OBJECT_FACE_ANCHOR, _OBJECT_PIVOT_FLIPPED))
+
+
+def snapshot_object_pivots(obj):
+    result = {}
+    for key in object_pivot_keys():
+        if key in obj:
+            value = obj[key]
+            result[key] = value if isinstance(value, (str, bool, int)) else list(value)
+    return result
+
+
+def restore_object_pivots(obj, snapshot):
+    for key in object_pivot_keys():
+        if key in snapshot:
+            obj[key] = snapshot[key]
+        elif key in obj:
+            del obj[key]
+
+
+def stored_object_anchor(obj, grab):
+    key = pivot_key(_OBJECT_FACE_ANCHOR, grab)
+    if key in obj:
+        return obj[key]
+    if obj.get(_OBJECT_ANCHOR_GRAB, 'FACE') == grab:
+        return obj.get(_OBJECT_FACE_ANCHOR)
+    return None
+
+
+def copy_opposite_pivot(obj, grab, up_axis=None):
+    if grab == 'ORIGIN' and up_axis is not None and obj.get(_OBJECT_ORIGIN_FLIP_AXIS, up_axis) != up_axis:
+        return False
+    key = pivot_key(_OBJECT_PIVOT_FLIPPED, grab)
+    if key in obj:
+        value = obj[key]
+    elif (pivot_key(_OBJECT_FACE_ANCHOR, grab) not in obj and
+          obj.get(_OBJECT_ANCHOR_GRAB, 'FACE') == grab):
+        value = obj.get(_OBJECT_PIVOT_FLIPPED, False)
+    else:
+        value = False
     if isinstance(value, (bool, int)):
         return bool(value)
     try:
@@ -5052,11 +5102,14 @@ def copy_opposite_pivot(obj):
         return False
 
 
-def restore_opposite_pivot(obj, value):
-    if value:
-        obj[_OBJECT_PIVOT_FLIPPED] = value
-    elif _OBJECT_PIVOT_FLIPPED in obj:
-        del obj[_OBJECT_PIVOT_FLIPPED]
+def restore_opposite_pivot(obj, grab, value, up_axis=None):
+    # Explicit False shadows any legacy flip without deleting other modes.
+    obj[pivot_key(_OBJECT_PIVOT_FLIPPED, grab)] = value if value else False
+    if grab == 'ORIGIN':
+        if value and up_axis is not None:
+            obj[_OBJECT_ORIGIN_FLIP_AXIS] = up_axis
+        elif not value and _OBJECT_ORIGIN_FLIP_AXIS in obj:
+            del obj[_OBJECT_ORIGIN_FLIP_AXIS]
 
 
 def invertible_object_matrix(matrix):
@@ -5083,11 +5136,13 @@ def remember_object_face(obj, original, point, normal, tangent, grab='FACE'):
     stored = list(local_point) + list(local_normal) + list(local_tangent)
     if not all(math.isfinite(v) for v in stored):
         return False
-    obj[_OBJECT_FACE_ANCHOR] = stored
-    obj[_OBJECT_ANCHOR_GRAB] = grab
-    # A new direct face/vertex grab starts at the actual picked contact.
-    if _OBJECT_PIVOT_FLIPPED in obj:
-        del obj[_OBJECT_PIVOT_FLIPPED]
+    if grab not in _OBJECT_GRAB_MODES:
+        return False
+    # Object Origin derives its frame from the configured signed up axis.
+    # A direct grab starts unflipped, without affecting other grab modes.
+    if grab != 'ORIGIN':
+        obj[pivot_key(_OBJECT_FACE_ANCHOR, grab)] = stored
+    restore_opposite_pivot(obj, grab, False)
     return True
 
 
@@ -5105,15 +5160,26 @@ def stable_local_face_axis(values):
     return v
 
 
+def object_origin_frame(obj, up_axis):
+    world = obj.matrix_world
+    if not invertible_object_matrix(world):
+        return None
+    axis = Vector({'+X': (1,0,0), '-X': (-1,0,0), '+Y': (0,1,0), '-Y': (0,-1,0), '+Z': (0,0,1), '-Z': (0,0,-1)}.get(up_axis, (0,0,1)))
+    basis = world.to_quaternion().normalized().to_matrix()
+    tangent = Vector((0,1,0)) if abs(axis[0]) > .5 else Vector((1,0,0))
+    return world.translation.copy(), edge_frame(basis @ axis, basis @ tangent)
+
+
 def object_grabbed_face_frame(context):
-    """Return the remembered face center and current orthonormal world frame."""
+    """Return the selected grab mode's remembered local contact and world frame."""
     obj = context.active_object
     scene = context.scene
-    if obj is None or not scene.normal_align_object_combined or scene.normal_align_v178_grab not in {'FACE','BOUNDS'}:
+    if obj is None or obj.type != 'MESH' or not scene.normal_align_object_combined:
         return None
-    if obj.get(_OBJECT_ANCHOR_GRAB, 'FACE') != scene.normal_align_v178_grab:
-        return None
-    stored = obj.get(_OBJECT_FACE_ANCHOR)
+    grab = scene.normal_align_v178_grab
+    if grab == 'ORIGIN':
+        return object_origin_frame(obj, scene.normal_align_v180_up_axis)
+    stored = stored_object_anchor(obj, grab)
     if stored is None or len(stored) != 9 or not all(math.isfinite(v) for v in stored):
         return None
     world = obj.matrix_world
@@ -5142,7 +5208,7 @@ def object_transform_face_frame(context):
     if face is None:
         return None
     obj = context.active_object
-    flipped = copy_opposite_pivot(obj)
+    flipped = copy_opposite_pivot(obj, context.scene.normal_align_v178_grab, context.scene.normal_align_v180_up_axis)
     if not flipped:
         return face
     if isinstance(flipped, list):
@@ -5165,7 +5231,9 @@ def object_gizmo_frame(context):
         if orientation == 'GLOBAL':
             return origin, Matrix.Identity(3)
         if orientation == 'LOCAL' and face is not None:
-            return origin, face[1]
+            grab = context.scene.normal_align_v178_grab
+            if grab != 'ORIGIN' or copy_opposite_pivot(obj, grab, context.scene.normal_align_v180_up_axis):
+                return origin, face[1]
     return origin, obj.matrix_world.to_quaternion().normalized().to_matrix()
 
 
@@ -5178,8 +5246,10 @@ def object_gizmo_rotation(context):
 
 
 def object_face_scale_active(context):
+    grab = context.scene.normal_align_v178_grab
     return (context.scene.normal_align_object_orientation == 'LOCAL'
-            and object_grabbed_face_frame(context) is not None)
+            and object_grabbed_face_frame(context) is not None
+            and (grab != 'ORIGIN' or bool(copy_opposite_pivot(context.active_object, grab, context.scene.normal_align_v180_up_axis))))
 
 
 def object_scale_targets(context):
@@ -5291,8 +5361,8 @@ def cage_ray_parameters(grip, levers, ray_origin, ray_direction, view_normal=Non
 
 class OBJECT_OT_normal_align_face_anchor(bpy.types.Operator):
     bl_idname = 'object.normal_align_face_anchor'
-    bl_label = 'Pick Normal Align Face Pivot'
-    bl_description = 'Set the grabbed-face gizmo pivot without moving the object or changing its origin'
+    bl_label = 'Pick Normal Align Grab Pivot'
+    bl_description = 'Set the selected grab-mode gizmo pivot without moving the object or changing its origin'
     bl_options = {'UNDO', 'INTERNAL'}
 
     @classmethod
@@ -5300,7 +5370,7 @@ class OBJECT_OT_normal_align_face_anchor(bpy.types.Operator):
         return (c.mode == 'OBJECT' and c.active_object is not None
                 and c.active_object.type == 'MESH' and c.active_object.select_get()
                 and c.scene.normal_align_object_combined
-                and c.scene.normal_align_v178_grab in {'FACE','BOUNDS'}
+                and c.scene.normal_align_v178_grab != 'ORIGIN'
                 and normal_align_tool_active(c, 'OBJECT'))
 
     def invoke(self, c, e):
@@ -5311,7 +5381,7 @@ class OBJECT_OT_normal_align_face_anchor(bpy.types.Operator):
         if hit is None or (hit[0] != obj and hit[0].original != obj):
             return {'PASS_THROUGH'}
         grab = c.scene.normal_align_v178_grab
-        face, _ = pick_object_grab(c, e, obj, grab, 'FACE', c.region, c.region_data)
+        face, _ = pick_object_grab(c, e, obj, grab, c.scene.normal_align_v178_mode, c.region, c.region_data)
         if face is None:
             return {'PASS_THROUGH'}
         if not remember_object_face(obj, obj.matrix_world.copy(), *face[1:4], grab=grab):
@@ -5323,7 +5393,7 @@ class OBJECT_OT_normal_align_face_anchor(bpy.types.Operator):
 class OBJECT_OT_normal_align_flip_pivot(bpy.types.Operator):
     bl_idname = 'object.normal_align_flip_pivot'
     bl_label = 'Flip Pivot'
-    bl_description = ('Move the combined gizmo to the opposite bounding-box face along the grabbed normal; '
+    bl_description = ('Move the combined gizmo to the opposite bounding-box face along the grabbed normal or configured origin axis; '
                       'click again to restore the original contact. Does not move the object or edit its origin')
     bl_options = {'UNDO', 'INTERNAL'}
 
@@ -5335,8 +5405,9 @@ class OBJECT_OT_normal_align_flip_pivot(bpy.types.Operator):
 
     def execute(self, c):
         obj = c.active_object
-        if obj.get(_OBJECT_PIVOT_FLIPPED, False):
-            del obj[_OBJECT_PIVOT_FLIPPED]
+        grab = c.scene.normal_align_v178_grab
+        if copy_opposite_pivot(obj, grab, c.scene.normal_align_v180_up_axis):
+            restore_opposite_pivot(obj, grab, False)
         else:
             face = object_grabbed_face_frame(c)
             if face is None:
@@ -5349,16 +5420,16 @@ class OBJECT_OT_normal_align_flip_pivot(bpy.types.Operator):
                 self.report({'WARNING'}, 'No usable opposite bounding face')
                 return {'CANCELLED'}
             point, _ = opposite_face_pivot(face, bounds)
-            obj[_OBJECT_PIVOT_FLIPPED] = list(obj.matrix_world.inverted() @ point)
+            restore_opposite_pivot(obj, grab, list(obj.matrix_world.inverted() @ point), c.scene.normal_align_v180_up_axis)
         redraw_gizmo_viewports(None, c)
         return {'FINISHED'}
 
 
 def draw_flip_pivot(layout, context):
-    if context.scene.normal_align_object_combined and context.scene.normal_align_v178_grab in {'FACE','BOUNDS'}:
+    if context.scene.normal_align_object_combined:
         ob = context.active_object
         layout.operator('object.normal_align_flip_pivot', text='Flip Pivot',
-                        depress=bool(ob is not None and ob.get(_OBJECT_PIVOT_FLIPPED, False)))
+                        depress=bool(ob is not None and copy_opposite_pivot(ob, context.scene.normal_align_v178_grab, context.scene.normal_align_v180_up_axis)))
 
 
 def object_rotation_axis(context, axis):
@@ -5773,6 +5844,16 @@ def transform_face_anchor(stored, affine):
     return list(point) + list(normal) + list(tangent)
 
 
+def transform_object_pivots(snapshot, affine):
+    result = dict(snapshot)
+    for key, value in snapshot.items():
+        if key.startswith(_OBJECT_FACE_ANCHOR) and isinstance(value, list) and len(value) == 9:
+            result[key] = transform_face_anchor(value, affine)
+        elif key.startswith(_OBJECT_PIVOT_FLIPPED) and isinstance(value, list) and len(value) == 3:
+            result[key] = list(affine @ Vector(value))
+    return result
+
+
 class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
     bl_idname = 'object.normal_align_cage_scale'
     bl_label = 'Normal Align Object Scale'
@@ -5865,9 +5946,10 @@ class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
         self.always_modifier = c.scene.normal_align_object_always_modifier
         self.commit_mode = c.scene.normal_align_object_scale_commit
         self.affine_states = {}
-        self.flip_before = [(ob, copy_opposite_pivot(ob)) for ob,_,_ in self.originals]
-        if self.single is not None and object_grabbed_face_frame(c) is not None and copy_opposite_pivot(self.single) is True:
-            self.single[_OBJECT_PIVOT_FLIPPED] = list(self.single.matrix_world.inverted() @ gizmo_pivot)
+        self.flip_before = [(ob, snapshot_object_pivots(ob)) for ob,_,_ in self.originals]
+        grab = c.scene.normal_align_v178_grab
+        if self.single is not None and object_grabbed_face_frame(c) is not None and copy_opposite_pivot(self.single, grab, c.scene.normal_align_v180_up_axis) is True:
+            restore_opposite_pivot(self.single, grab, list(self.single.matrix_world.inverted() @ gizmo_pivot), c.scene.normal_align_v180_up_axis)
         self.blocked = False
         self.last = (1.,)*3
         self.changed = False
@@ -5882,19 +5964,10 @@ class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
     def apply_scale_modifier(self, ob, affine):
         state = self.affine_states.get(ob.name)
         if state is None:
-            anchor = ob.get(_OBJECT_FACE_ANCHOR)
-            # Capture before creating the modifier so cancel can restore all
-            # object metadata, including a previously flipped pivot.
-            state = {'anchor': list(anchor) if anchor is not None else None,
-                     'flipped': copy_opposite_pivot(ob),
-                     'drag': AffineDrag(ob)}
+            state = {'pivots': snapshot_object_pivots(ob), 'drag': AffineDrag(ob)}
             self.affine_states[ob.name] = state
         state['drag'].update(affine)
-        anchor = transform_face_anchor(state['anchor'], affine)
-        if anchor is not None:
-            ob[_OBJECT_FACE_ANCHOR] = anchor
-        if isinstance(state['flipped'], list):
-            ob[_OBJECT_PIVOT_FLIPPED] = list(affine @ Vector(state['flipped']))
+        restore_object_pivots(ob, transform_object_pivots(state['pivots'], affine))
         _object_cage_projection_cache.clear()
 
     def finish_scale_modifiers(self, cancel=False):
@@ -5908,11 +5981,7 @@ class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
                     try:
                         state['drag'].finish(cancel=True)
                     finally:
-                        if state['anchor'] is not None:
-                            ob[_OBJECT_FACE_ANCHOR] = state['anchor']
-                        elif _OBJECT_FACE_ANCHOR in ob:
-                            del ob[_OBJECT_FACE_ANCHOR]
-                        restore_opposite_pivot(ob, state['flipped'])
+                        restore_object_pivots(ob, state['pivots'])
                 else:
                     reason = state['drag'].finish(commit_mode=self.commit_mode)
                     if reason:
@@ -5929,7 +5998,7 @@ class OBJECT_OT_normal_align_cage_scale(bpy.types.Operator):
         finally:
             try:
                 for ob,value in self.flip_before:
-                    restore_opposite_pivot(ob, value)
+                    restore_object_pivots(ob, value)
                 for ob,_,basis in self.originals:
                     ob.matrix_basis = basis
             finally:
@@ -6793,7 +6862,7 @@ def draw_object_alignment_settings(layout, scene):
     layout.prop(scene, 'normal_align_v178_mode', text='Target')
     # Keep Pivot Up accessible even when the current alignment preset hides Up Axis.
     if scene.normal_align_v178_grab not in {'FACE', 'BOUNDS'}:
-        mode = scene.normal_align_v112_alignment
+        mode = scene.normal_align_object_face_alignment
         fully_locked = (scene.normal_align_object_lock_rotation and
                         all(scene.normal_align_object_lock_rotation_axes))
         if mode not in {'UPRIGHT', 'WORLD'} or fully_locked:
@@ -6898,6 +6967,9 @@ class VIEW3D_PT_normal_align_object_settings(bpy.types.Panel):
     def draw(self, context):
         draw_object_alignment_settings(self.layout, context.scene)
         draw_flip_pivot(self.layout, context)
+        if (context.scene.normal_align_object_combined and context.scene.normal_align_v178_grab != 'ORIGIN'
+                and object_grabbed_face_frame(context) is None):
+            self.layout.label(text='Pick geometry to set the grab pivot.', icon='INFO')
         self.layout.separator()
         draw_gizmo_size(self.layout, context)
         self.layout.separator()
@@ -6952,7 +7024,7 @@ class VIEW3D_PT_normal_align(bpy.types.Panel):
             draw_object_transform_reset(l, c)
         l.label(text='Settings remembered in this scene.')
         l.label(text='R: reset rotations.')
-        l.label(text='Arrows: rotate 90 degrees; X: flip 180.')
+        l.label(text='Arrows: rotate 90 degrees; X: opposite contact.')
         l.label(text='Edit Mode: drag a selected vertex, edge, face or center ring.')
         l.label(text='F3 > Normal Align also works.')
         l.label(text='Use Advanced toolbar tool for custom picking.')
@@ -7106,7 +7178,7 @@ class VIEW3D_WST_normal_align(bpy.types.WorkSpaceTool):
             if scene.normal_align_v178_grab == 'BOUNDS':
                 layout.prop(scene,'normal_align_object_box_opposite',text='Opposite Face',toggle=True)
             layout.prop(scene, 'normal_align_v178_mode', text='Target')
-        alignment_prop = 'normal_align_object_face_alignment' if scene.normal_align_v178_grab in {'FACE','BOUNDS'} else 'normal_align_v112_alignment'
+        alignment_prop = 'normal_align_object_face_alignment'
         layout.prop(scene, alignment_prop, text='Alignment')
         draw_rotation_lock(layout, scene, 'normal_align_object_lock_rotation', 'normal_align_object_lock_rotation_axes')
         layout.popover(panel='VIEW3D_PT_normal_align_object_settings', text='Settings')
@@ -7325,7 +7397,7 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_combined'))
     bpy.types.Scene.normal_align_object_transform_only=BoolProperty(name='Object Transform Only',description='Direct mesh and center drags translate without surface alignment in Combined mode',default=False)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_transform_only'))
-    bpy.types.Scene.normal_align_object_orientation=EnumProperty(name='Object Gizmo Orientation',items=[('LOCAL','Auto / Face','Follow the grabbed face normal and edge heading; otherwise object axes'),('OBJECT','Local','Active object axes'),('GLOBAL','Global','World axes')],default='LOCAL',update=redraw_gizmo_viewports)
+    bpy.types.Scene.normal_align_object_orientation=EnumProperty(name='Object Gizmo Orientation',items=[('LOCAL','Auto / Face','Follow the remembered grab normal and heading; otherwise object axes'),('OBJECT','Local','Active object axes'),('GLOBAL','Global','World axes')],default='LOCAL',update=redraw_gizmo_viewports)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_orientation'))
     bpy.types.Scene.normal_align_object_cage=BoolProperty(name='Object Scale Cage',description='Show the oriented bounding box and scaling grips in Combined mode',default=False,update=redraw_gizmo_viewports)
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_cage'))
@@ -7406,7 +7478,7 @@ def _register_impl():
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_object_auto_vertex_grab'))
     bpy.types.Scene.normal_align_v178_mode=EnumProperty(name='Normal Mode',items=TARGET_ITEMS,default='FACE')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v178_mode'))
-    bpy.types.Scene.normal_align_v112_alignment=EnumProperty(name='Alignment',items=[('PIVOT','Pivot + Grabbed Face','Snap the existing origin and align the grabbed face outward to the target normal'),('SURFACE','Surface + Face Edges','Align normals and actual face edges'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Match existing target axes by rotating the whole object'),('POSITION','Position Only','Snap to the target without changing rotation') ],default='SURFACE')
+    bpy.types.Scene.normal_align_v112_alignment=EnumProperty(name='Alignment',items=[('PIVOT','Pivot + Grabbed Face','Snap the selected grab point and align the grabbed normal to the target normal'),('SURFACE','Surface + Face Edges','Align normals and actual face edges'),('AXIS','Local Axis to Surface','Align an original local axis to the surface normal and use target axes for heading'),('UPRIGHT','Local Up to Surface','Rotate the original local up axis outward along the target normal, independent of the grabbed face'),('WORLD','World Axis to Surface','Align a chosen local axis to the surface normal and use projected world axes for heading'),('LOCAL','Match Target XYZ','Match existing target axes by rotating the whole object'),('POSITION','Position Only','Snap to the target without changing rotation') ],default='SURFACE')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v112_alignment'))
     bpy.types.Scene.normal_align_v180_up_axis=EnumProperty(name='Up Axis',items=UP_AXIS_ITEMS,default='+Z')
     _registration_cleanup.append(lambda: delattr(bpy.types.Scene, 'normal_align_v180_up_axis'))
@@ -7469,9 +7541,12 @@ def _register_impl():
         (bpy.app.handlers.redo_post, profile_history_post),
         (bpy.app.handlers.load_pre, invalidate_display_on_history),
         (bpy.app.handlers.load_pre, invalidate_repeat_on_load),
+        (bpy.app.handlers.load_post, migrate_object_settings_on_load),
     ):
         handlers.append(callback)
         _registration_cleanup.append(lambda handlers=handlers, callback=callback: handlers.remove(callback) if callback in handlers else None)
+    # Do not touch bpy.data.scenes or context.scene in register().
+    schedule_object_settings_migration()
 
 
 def cleanup_active_previews():

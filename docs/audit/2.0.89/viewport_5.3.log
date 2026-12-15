@@ -1,0 +1,12 @@
+GPU: llvmpipe (LLVM 19.1.7, 256 bits)
+PASS: actual Object Mode toolbar activation and bounding-box pivot flip
+PASS: actual Edit Mode toolbar activation
+PASS: regular Studio GPU preview draw and source restoration (5 draws)
+PASS: fast Studio GPU preview draw and source restoration (3 draws)
+PASS: regular MatCap GPU preview draw and source restoration (1 draws)
+PASS: fast MatCap GPU preview draw and source restoration (3 draws)
+PASS: slide GPU shader compilation
+VIEWPORT_RUNTIME_PASS
+00:11.404  blend            | Saved session recovery to "/tmp/quit.blend"
+
+Blender quit

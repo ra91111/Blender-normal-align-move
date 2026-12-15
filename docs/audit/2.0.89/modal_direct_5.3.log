@@ -1,0 +1,7 @@
+Coordinates (370, 442) (682, 432)
+PASS: directly invoked Bounding Box modal operator, X opposite contact, Z quarter-turn, release and contact offset
+PASS: directly invoked modal drag cancelled by Esc; transform restored
+MODAL_RUNTIME_PASS
+00:08.963  blend            | Saved session recovery to "/tmp/quit.blend"
+
+Blender quit

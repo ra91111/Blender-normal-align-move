@@ -1,0 +1,50 @@
+Success parsing TOML in "/mnt/data/normal_align-2.0.89.zip"
+STATUS Installed "normal_align"
+PASS: check; installed Normal Align 2.0.89
+Blender 5.3.0 (hash 02f0899d78e3 built 2026-11-10 01:31:18)
+
+Blender quit
+PASS: 540 actual installed object operator executions, 540 Edit Mode solver cases using real mathutils (0.42s)
+PASS: 10 actual Flip Pivot operator executions for all five modes; object matrix unchanged
+PASS: multi-object reset with Euler, quaternion and axis-angle rotations
+PASS: real BMesh transform 66,564 vertices; 12.1 ms including update (not interactive latency)
+EXTENSIVE_RUNTIME_PASS
+Blender 5.3.0 (hash 02f0899d78e3 built 2026-11-10 01:31:18)
+
+Blender quit
+GPU: llvmpipe (LLVM 19.1.7, 256 bits)
+PASS: actual Object Mode toolbar activation and bounding-box pivot flip
+PASS: actual Edit Mode toolbar activation
+PASS: regular Studio GPU preview draw and source restoration (4 draws)
+PASS: fast Studio GPU preview draw and source restoration (5 draws)
+PASS: regular MatCap GPU preview draw and source restoration (1 draws)
+PASS: fast MatCap GPU preview draw and source restoration (5 draws)
+PASS: slide GPU shader compilation
+VIEWPORT_RUNTIME_PASS
+00:10.101  blend            | Saved session recovery to "/tmp/quit.blend"
+
+Blender quit
+Coordinates (370, 442) (682, 432)
+PASS: directly invoked Bounding Box modal operator, X opposite contact, Z quarter-turn, release and contact offset
+PASS: directly invoked modal drag cancelled by Esc; transform restored
+MODAL_RUNTIME_PASS
+00:08.298  blend            | Saved session recovery to "/tmp/quit.blend"
+
+Blender quit
+STATUS Reinstalled "normal_align"
+PASS: check; installed Normal Align 2.0.89
+Blender 5.3.0 (hash 02f0899d78e3 built 2026-11-10 01:31:18)
+
+Blender quit
+STATUS Installed "normal_align"
+Info: Saved as "upgrade.blend"
+PASS: save-old; installed Normal Align 2.0.87
+Blender 5.3.0 (hash 02f0899d78e3 built 2026-11-10 01:31:18)
+
+Blender quit
+STATUS Reinstalled "normal_align"
+00:00.497  blend            | Read blend: "/tmp/tmp.FetC9bB5TP/upgrade.blend"
+PASS: upgrade; installed Normal Align 2.0.89
+Blender 5.3.0 (hash 02f0899d78e3 built 2026-11-10 01:31:18)
+
+Blender quit

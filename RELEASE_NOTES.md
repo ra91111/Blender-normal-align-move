@@ -1,9 +1,10 @@
-# Normal Align v2.0.87
+# Normal Align v2.0.89 — Installation and Registration Fix
 
-## 2.0.87 — Opposite Contact for All Grab Modes
+- Fixed `_RestrictData` missing `scenes` on install, reinstall and add-on enable.
+- Deferred shared Object Mode settings migration until registration completes.
+- Added one-shot callback cleanup on disable or rollback, without continuous polling.
+- Preserved all five Flip Pivot modes and the existing alignment workflow.
+- Added six restricted-registration and lifecycle regression tests (71 static tests total).
+- Added a Blender enable/disable smoke test; full runtime verification is pending.
 
-- Extend the 2.0.86 source-space alignment fix to Surface Point, Vertex, Object Origin and Face grabs, removing the remaining post-alignment X half-turn.
-- Preserve the selected normal, heading and signed-axis alignment strategy, including exact Match Target XYZ and Position Only/full-lock behavior.
-- Use Opposite Contact (X) consistently in Settings and F9. Retain the independent Bounding Box Opposite Face toggle and manual pitch/yaw and Z quarter-turn behavior.
-- Preserve evaluated mesh support for Object Mode. Capture moved geometry bounds once at Edit Mode drag initialization for opposite-contact support, including Fast Transform and F9. Irregular geometry may have a gap relative to its bounds. Fast Transform axis-constraint shortcuts and explicit vertex translation-only snapping remain unchanged.
-- Replace the legacy half-turn regression expectation and add 576 simulated non-box preset/lock scenarios, checking actual mesh support, Edit Mode bounds support and orientation. All 56 static tests passed; Blender runtime verification remains pending.
+Minimum Blender version: 4.5.0. Target compatibility: 4.5–5.3. GPL-3.0-or-later.

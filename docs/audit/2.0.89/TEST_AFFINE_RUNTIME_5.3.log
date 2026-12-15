@@ -1,0 +1,12 @@
+Matrix mode API: menu socket
+Initial post-stack error: 4.805480091749757e-07
+Repeated post-stack error: 4.924151790695877e-07
+PASS: post-stack geometry, shape keys, base mesh, existing modifiers, repeat and cancel
+PASS: linked duplicates, all commit modes, repeat, cancellation and shared edits
+PASS: single-user mesh baking, custom normals, UVs and cancellation
+PASS: Auto Apply preserves upstream modifier objects and settings
+PASS: Safe Apply and Keep Modifier preserve final stage
+PASS: pinned suffix insertion, reuse, cancellation, Safe Apply and Auto Apply
+Blender 5.3.0 (hash 02f0899d78e3 built 2026-11-10 01:31:18)
+
+Blender quit

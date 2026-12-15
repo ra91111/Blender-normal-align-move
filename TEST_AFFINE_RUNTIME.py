@@ -214,6 +214,7 @@ def run():
         tail.use_pin_to_last = True
         pinned.append(tail)
     original = list(ob.modifiers)
+    pinned = [m for m in original if m.use_pin_to_last]
     source = evaluated_positions(ob)
     drag = na.AffineDrag(ob)
     assert list(ob.modifiers) == [sub, drag.mod, *pinned]

@@ -1,0 +1,23 @@
+Success parsing TOML in "/mnt/data/normal_align-2.0.89.zip"
+STATUS Installed "normal_align"
+PASS: check; installed Normal Align 2.0.89
+Blender 5.3.0 (hash 02f0899d78e3 built 2026-11-10 01:31:18)
+
+Blender quit
+STATUS Reinstalled "normal_align"
+PASS: check; installed Normal Align 2.0.89
+Blender 5.3.0 (hash 02f0899d78e3 built 2026-11-10 01:31:18)
+
+Blender quit
+STATUS Installed "normal_align"
+Info: Saved as "upgrade.blend"
+PASS: save-old; installed Normal Align 2.0.87
+Blender 5.3.0 (hash 02f0899d78e3 built 2026-11-10 01:31:18)
+
+Blender quit
+STATUS Reinstalled "normal_align"
+00:00.503  blend            | Read blend: "/tmp/tmp.2DGNvmBqat/upgrade.blend"
+PASS: upgrade; installed Normal Align 2.0.89
+Blender 5.3.0 (hash 02f0899d78e3 built 2026-11-10 01:31:18)
+
+Blender quit
