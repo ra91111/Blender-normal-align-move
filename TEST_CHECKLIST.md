@@ -10,7 +10,7 @@ Run in Blender 4.5 LTS and the installed 5.x version, on a fresh test file. Test
 - Confirm the outer white ring is absent in both modes (including Fast Transform); verify colored rotation rings, center drag, uniform scale and cage picking.
 - Check Object Mode Direct Grab, cage, Flip Pivot, normal alignment and native transforms for regressions.
 - Test Object Mode Auto / Face oblique scaling with a live Subdivision Surface modifier (Catmull–Clark and Simple; levels 1–3, creases and custom normals where applicable). Compare evaluated positions against the original evaluated vertices transformed around the saved face/cage anchor. Check modifier order/settings, base topology, UVs, linked duplicates, Esc and undo/redo. Test Weighted Normal, Bevel and Boolean with Keep Modifier; compare the exact evaluated preview. Repeat with Auto Apply and record any reevaluation changes on release. Test drag responsiveness at high subdivision levels.
-- Validate the ZIP with `blender --command extension validate normal_align-2.0.79.zip`; enable, disable, re-enable.
+- Validate the ZIP with `blender --command extension validate normal_align-2.0.84.zip`; enable, disable, re-enable.
 
 No test above has been run in Blender in this environment.
 
@@ -25,7 +25,7 @@ No test above has been run in Blender in this environment.
 
 Optional headless Geometry Nodes regression test (not a gizmo interaction test): run `blender --background --factory-startup --python-exit-code 1 --python TEST_AFFINE_RUNTIME.py` from the extracted source directory.
 
-## Registration and release checks (2.0.79)
+## Registration and release checks (2.0.84)
 
 - In a fresh Blender session, enable Normal Align, disable it, enable again, reinstall from disk and restart. Verify exactly one toolbar entry per mode and no stale keymaps or handlers. Test with any separately installed Fast Component Transform disabled first, then test conflict handling.
 - With Auto Apply, compare preview and confirmed geometry for Bevel, Boolean, Array, Mirror, Solidify and Subdivision. Differences from reevaluation are expected for some stacks; choose Keep Modifier or Safe Apply when exact preview preservation is required.
@@ -35,7 +35,7 @@ Optional headless Geometry Nodes regression test (not a gizmo interaction test):
 
 - Create Alt+D duplicates; verify Auto Apply and Safe Apply retain the same mesh datablock when oblique scale or Always Add Modifier is used. Scale one duplicate independently, edit the shared base geometry, and verify all duplicates update. Repeat with undo/redo, a duplicate of an already modified object, and pinned modifiers.
 
-## Position-only surface placement (2.0.79)
+## Position-only surface placement (2.0.84)
 
 - In Object Mode and Edit Mode, select Position Only, then drag onto several differently oriented faces; verify rotation and dimensions stay unchanged.
 - Repeat with Lock Rotation on and Surface + Face Edges selected, including nonzero remembered twist/flip settings. Unlock and verify normal alignment returns.
@@ -44,5 +44,30 @@ Optional headless Geometry Nodes regression test (not a gizmo interaction test):
 
 ## Per-axis rotation locks
 
-- In Object and Edit Mode (regular and Fast Transform), enable Lock Rotation and check each of the eight X/Y/Z combinations. Try Auto/Face or Selection Normal, Local and Global orientations on angled targets. Verify a single unlocked axis rotates only about that drag-start gizmo axis, and all locked axes preserve complete orientation.
+- In Object and Edit Mode (regular and Fast Transform), enable Lock Rotation and check each of the eight X/Y/Z combinations. Try Auto/Face or Selection Normal, Local and Global orientations on angled targets. Verify a single unlocked axis rotates only about that drag-start gizmo axis, all locked axes preserve complete orientation, and Z alone permits normal alignment without inheriting target heading.
 - Verify target contact and Surface Offset, cancellation, F9 axis changes, and manual XYZ ring rotation. Position Only must preserve orientation regardless of mask. With Lock Rotation disabled, verify the original alignment behavior.
+
+## Bounding Box and Z placement (2.0.84)
+
+- Grab Bounding Box on each visible side of a rotated object with off-center origin and evaluated modifiers. Check support on horizontal, vertical and oblique planes, offsets, Flip Pivot, Direct Grab and Esc. Verify Position Only and all/partial rotation locks.
+- While snapped, press Z four times and Shift+Z once; check contact and rotation about the target normal. Repeat with Lock Rotation, face and vertex grabs, then F9 and undo/redo. Test free drag and confirm that Z without a target has no effect.
+
+## Compact Object Mode toolbar
+
+- In Object Mode, toggle Combined and Cage, and test every Grab and Alignment mode. Verify Lock Corners and Pivot Up are absent from the tool header, accessible when relevant in Settings, and preserve their saved values. Confirm Link XY and rotation locks remain accessible. Edit Mode controls should remain unchanged.
+
+## Bounding-box hover and heading lock (2.0.84)
+
+- In Object Mode select Grab → Bounding Box; hover each visible side, including unselected objects with Direct Grab. Verify the blue face is the one used on drag. Switch tools, orbit, undo, redo and reload: previews must not remain stale.
+- In Edit Mode select Grab Point → Bounding Box, test Smart/Selected scope and regular/Fast Transform, F9 and cancellation. Hover preview is restricted to Face Select, X-ray off, at most 20,000 edited vertices. Test a larger mesh to verify there is no hover processing beyond the cap.
+- Enable Lock Rotation with only Z checked. Drag a rotated prop across coplanar faces with different edge headings and then onto tilted faces. Verify the normal aligns, original in-plane heading is retained, and the contact/offset is preserved. Repeat with opposite normals, signed source-axis presets, Edit Mode and Fast Transform. Check deliberate Z turns in Object Mode and manual rotation rings.
+
+## Opposite Bounding Box Face (2.0.84)
+
+- In Object Mode select Bounding Box, confirm Opposite defaults off, hover each side and enable Opposite. Blue marks the hovered face; orange marks the actual opposite contact. Check direct grab, center ring reuse and normal alignment on a rotated nonuniformly scaled box.
+- Repeat in Edit Mode for regular and Fast Transform, Smart Element Grab and Selected Only. Check that the independent setting persists and the existing preview limits still apply.
+- Check Surface Offset, Position Only, Z-only and full rotation locks, F9, cancel, undo/redo, and Object Mode X and Z shortcuts. Confirm the original object origin is unchanged.
+
+## Reset Transforms (2.0.84)
+
+- In Object Mode Settings and optional sidebar, exercise each button on one and multiple selected objects; check unselected objects and delta transforms remain unchanged. Test Euler, quaternion and axis-angle rotation, locked channels, parenting, linked meshes and modifiers. Compare with native Alt+G/R/S. Verify Reset All undoes in one step and the grabbed-face gizmo updates. Confirm no reset controls in Edit Mode and disabled controls with no editable selection.

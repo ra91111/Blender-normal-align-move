@@ -18,7 +18,7 @@ from bpy.props import EnumProperty, FloatVectorProperty, BoolProperty, BoolVecto
 from .performance import evaluated_ray_candidate, ray_intersects_bounds
 from . import EDIT_ALIGNMENT_ITEMS, AXIS_ITEMS as ALIGN_AXIS_ITEMS, UP_AXIS_ITEMS, WORLD_AXIS_ITEMS
 
-VERSION = '2.0.79'
+VERSION = '2.0.84'
 _active = {}
 _shader = None
 _slide_shader = None
@@ -588,7 +588,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
     aligned_anchor: FloatVectorProperty(size=3,options={'HIDDEN','SKIP_SAVE'})
     alignment: EnumProperty(name='Alignment', items=EDIT_ALIGNMENT_ITEMS, default='SURFACE')
     lock_rotation: BoolProperty(name='Lock Rotation', default=False, description='Preserve rotation during surface snapping')
-    lock_rotation_axes: BoolVectorProperty(name='Rotation Lock Axes', size=3, default=(True,True,True), description='Lock relative rotation components in the gizmo frame at drag start')
+    lock_rotation_axes: BoolVectorProperty(name='Rotation Lock Axes', size=3, default=(True,True,True), description='Lock relative rotation in the drag-start gizmo frame. Z alone aligns the normal without changing surface heading')
     rotation_lock_basis: FloatVectorProperty(size=4, default=(1,0,0,0), options={'HIDDEN','SKIP_SAVE'})
     align_heading: BoolProperty(name='Align Surface Heading', default=True)
     flip: BoolProperty(name='Oppose Normals', default=True)
@@ -601,6 +601,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
     up_axis: EnumProperty(name='Up Axis', items=UP_AXIS_ITEMS, default='+Z')
     world_axis: EnumProperty(name='World Heading Axis', items=WORLD_AXIS_ITEMS, default='+X')
     redo_source_kind: StringProperty(default='PIVOT', options={'HIDDEN','SKIP_SAVE'})
+    redo_bounds: FloatVectorProperty(size=24, options={'HIDDEN','SKIP_SAVE'})
     redo_normal: FloatVectorProperty(size=3, options={'HIDDEN','SKIP_SAVE'})
     redo_tangent: FloatVectorProperty(size=3, options={'HIDDEN','SKIP_SAVE'})
     redo_basis: FloatVectorProperty(size=4, default=(1,0,0,0), options={'HIDDEN','SKIP_SAVE'})
@@ -664,6 +665,8 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
         op('INVOKE_DEFAULT',**kwargs)
         return {'CANCELLED'}
     def invoke(self,c,e):
+        from . import clear_box_hover
+        clear_box_hover()
         if self.direct_drag and c.scene.normal_align_slide_mode != 'OFF': return {'PASS_THROUGH'}
         self.area,self.region,self.rv=c.area,c.region,c.region_data
         self.redo_ready=False
@@ -895,6 +898,13 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
                 if candidates:
                     v=max(candidates,key=lambda v:abs(v.dot(tangent)))
                     tangent=v if v.dot(tangent)>=0 else -v
+        if c.scene.normal_align_edit_grab == 'BOUNDS':
+            from . import edit_bounds_contact
+            contact=edit_bounds_contact(snapshots,mat,self.region,self.rv,(self.start.x+self.region.x,self.start.y+self.region.y),normal,
+                                        opposite=c.scene.normal_align_edit_box_opposite)
+            if contact is not None:
+                (anchor,normal,tangent),self.redo_bounds=contact
+                kind='BOUNDS'
         self.aligned_anchor=anchor
         self.align_source=(normal,tangent,mat.to_quaternion().normalized(),kind)
         self.rotation_lock_basis=self.basis.to_quaternion().normalized()
@@ -919,7 +929,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
             if external is not None and (result is None or external[4]<result[4]): result=external
         return mode,result[:4] if result is not None else None
     def aligned_delta(self,c,e,p):
-        from . import MESH_OT_normal_align_edit, position_only_alignment
+        from . import MESH_OT_normal_align_edit, position_only_alignment, surface_twist_locked
         mode,target=self.surface_target(c,e,p)
         if target is None and self._last_surface_contact is not None and e.type=='LEFTMOUSE' and e.value=='RELEASE':
             old_p,old_ctrl,old_mode,old_target=self._last_surface_contact
@@ -935,7 +945,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
         # Share the original alignment implementation, including every mode,
         # heading, normal direction, offset and manual rotation adjustment.
         state=SimpleNamespace(redo_center=anchor,redo_normal=normal,redo_tangent=tangent,
-            redo_basis=basis,redo_source_kind=kind,redo_snapped=True,
+            redo_basis=basis,redo_source_kind=kind,redo_bounds=tuple(self.redo_bounds),redo_snapped=True,
             redo_vertex_position=(not (scene.normal_align_edit_lock_rotation and all(scene.normal_align_edit_lock_rotation_axes)) and scene.normal_align_edit_alignment != 'POSITION' and kind=='VERTEX' and mode=='VERTEX' and scene.normal_align_edit_vertex_grab=='TRANSLATE'),
             free_delta=(0,0,0),redo_target_point=point,redo_target_normal=n,
             redo_target_tangent=t,redo_target_basis=ob.matrix_world.to_quaternion().normalized(),
@@ -948,7 +958,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
         self._alignment_redo_state=state
         self.aligned_rotation=matrix.to_quaternion().normalized()
         self.aligned_move=True
-        self.snap_state='Position only (rotation locked)' if position_only_alignment(state) else 'Vertex snap only' if state.redo_vertex_position else mode.replace('_',' ').title()+' snap + align'
+        self.snap_state='Position only (rotation locked)' if position_only_alignment(state) else 'Normal aligned | heading locked' if surface_twist_locked(state) else 'Vertex snap only' if state.redo_vertex_position else mode.replace('_',' ').title()+' snap + align'
         return matrix@anchor-anchor
     def snap_move(self,c,e,p,out):
         ts=c.scene.tool_settings; modes=snap_modes(ts); self.snap_state=''
@@ -1169,7 +1179,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
                     return {'CANCELLED'}
                 self.redo_ready=True
                 if self.operation=='MOVE' and self.aligned_move and self._alignment_redo_state is not None:
-                    for name in ('redo_source_kind','redo_normal','redo_tangent','redo_basis','redo_target_point',
+                    for name in ('redo_source_kind','redo_bounds','redo_normal','redo_tangent','redo_basis','redo_target_point',
                                  'redo_target_normal','redo_target_tangent','redo_target_basis','redo_vertex_position',
                                  'alignment','lock_rotation','lock_rotation_axes','rotation_lock_basis','align_heading','flip','twist','offset','pitch','yaw','axis_flip','normal_axis','up_axis','world_axis'):
                         setattr(self, name, getattr(self._alignment_redo_state, name))
@@ -1252,7 +1262,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
             transform=self.world_transform()
             if self.operation=='MOVE' and self.aligned_move:
                 from . import MESH_OT_normal_align_edit
-                names=('redo_source_kind','redo_normal','redo_tangent','redo_basis','redo_target_point',
+                names=('redo_source_kind','redo_bounds','redo_normal','redo_tangent','redo_basis','redo_target_point',
                        'redo_target_normal','redo_target_tangent','redo_target_basis','redo_vertex_position',
                        'alignment','lock_rotation','lock_rotation_axes','rotation_lock_basis','align_heading','flip','twist','offset','pitch','yaw','axis_flip','normal_axis','up_axis','world_axis')
                 state=SimpleNamespace(**{name:getattr(self,name) for name in names},
@@ -1281,7 +1291,7 @@ class MESH_OT_normal_align_component_transform(bpy.types.Operator):
                 self.layout.label(text='Vertex to Vertex (preserve orientation)')
                 self.layout.prop(self, 'redo_target_point', text='Target Position')
             else:
-                label='Selection Pivot' if self.redo_source_kind=='PIVOT' else self.redo_source_kind.title()
+                label='Selection Pivot' if self.redo_source_kind=='PIVOT' else 'Bounding Box' if self.redo_source_kind=='BOUNDS' else self.redo_source_kind.title()
                 draw_alignment_redo(self.layout, self, label)
         elif self.cage_grab and self.axes!='FREE':
             self.layout.prop(self,'factor',text=self.axes[0]+' Scale')

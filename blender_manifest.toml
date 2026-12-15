@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "normal_align"
-version = "2.0.79"
+version = "2.0.84"
 name = "Normal Align"
 tagline = "Surface alignment and fast GPU-preview mesh transforms"
 maintainer = "Normal Align Contributors"
@@ -18,6 +18,9 @@ paths_exclude_pattern = [
   "*.pyo",
   "/.gitattributes",
   "/.gitignore",
+  "/.github/",
+  "/docs/",
+  "/requirements-test.txt",
   "/RELEASE_NOTES.md",
   "/TEST_CHECKLIST.md",
   "/TEST_AFFINE_RUNTIME.py",
@@ -25,6 +28,8 @@ paths_exclude_pattern = [
   "/TEST_LINKED_STATIC.py",
   "/TEST_POSITION_STATIC.py",
   "/TEST_ROTATION_LOCK_STATIC.py",
+  "/TEST_BOUNDS_STATIC.py",
+  "/TEST_RESET_STATIC.py",
   ".DS_Store",
   "Thumbs.db",
 ]

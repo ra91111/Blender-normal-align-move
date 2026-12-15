@@ -1,4 +1,6 @@
-# Normal Align 2.0.79
+# Normal Align 2.0.84
+
+![Normal Align — Move, Snap, Align to Surface](docs/assets/featured-image.png)
 
 **Move, snap and align geometry with a combined transform gizmo.**
 
@@ -9,11 +11,11 @@ Normal Align combines surface placement in Object Mode with connected-island and
 
 ## Position-only surface snapping
 
-Choose **Alignment → Position Only** or enable **Lock Rotation** next to Alignment to move the grabbed point along the target surface without rotating the object or selected geometry. Surface Offset is still applied along the target normal. The lock only affects surface alignment, not manual rotation rings. Object and Edit Mode have independent lock settings, off by default. Unlock to resume the chosen alignment preset. Fast Transform uses the same translation path.
+Choose **Alignment → Position Only** or enable **Lock Rotation** with all three axes selected next to Alignment to move the grabbed point along the target surface without rotating the object or selected geometry. Surface Offset is still applied along the target normal. The lock only affects surface alignment, not manual rotation rings. Object and Edit Mode have independent lock settings, off by default. Unlock to resume the chosen alignment preset. Fast Transform uses the same translation path.
 
 ## Installation
 
-In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.79.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
+In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.84.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Restart Blender if an earlier installation failed partway through registration.
 
 Open the 3D Viewport toolbar (`T`) and activate **Normal Align**, located near the Transform tool.
 
@@ -29,11 +31,21 @@ Both Object and Edit Mode expose **Alignment** and **Settings** in the Normal Al
 
 ## Object Mode
 
+**Reset Transforms:** open Settings (or the optional Normal Align sidebar) and choose Reset Location, Reset Rotation, Reset Scale or Reset All. These clear the primary transform channels of selected editable objects using Blender’s native clear operations, respecting channel locks and preserving delta transforms. This changes placement/orientation/size rather than baking transforms into the mesh. Parent transforms, constraints and existing modifiers can still affect the evaluated result.
+
+**Grab → Bounding Box:** drag on the object mesh to select the evaluated bounding-box face facing the mouse ray. The box touches the target surface at its supporting side, respecting Surface Offset, Position Only and Lock Rotation. Irregular objects may have a gap between the actual geometry and the bounding envelope. The combined gizmo uses the remembered box face; Flip Pivot selects the opposite side. Grab a box face before using the center ring. Face remains the default grab mode. Hover the object mesh before dragging to see the box outline and blue source face.
+
+**Opposite Face:** with Bounding Box grab active, enable **Opposite** in the toolbar or **Opposite Face** in Settings. Hover the visible side (blue) to grab its opposite side (orange). The new contact uses the opposite face center and outward normal; a connecting line shows the relationship. Object and Edit Mode save independent toggles, both off by default. This is separate from Flip Pivot and the X placement shortcut. With Position Only or rotation locked, the box still snaps at its supporting side along the target normal.
+
+**Edit Mode → Settings → Grab Point → Bounding Box:** use the box of the selected components or touched connected islands, according to the active grab scope. Regular and Fast Transform share the support-plane calculation. Face-select hover preview is available with X-ray off and up to 20,000 edited vertices; the actual grab is available without this preview limit.
+
+**Z — quarter-turn:** while snapped to a surface, press Z to rotate 90° around the target normal, or Shift+Z for the reverse direction. Repeat for 180° and 270°. This is a deliberate rotation and works even with Lock Rotation; automatic alignment remains locked. R resets the turn. F9 offers Snap Axis Rotation. Each new drag starts with zero additional rotation.
+
 The Grab and Target tool-header dropdowns use compact widths; the Settings popover retains the full-width controls and all choices. The Object Mode header uses the short label **Transform** for Transform Only. The separate Native preset is available in Settings and the Normal Align sidebar, not in the tool header.
 
 **X — Flip Axis 180°:** during surface placement, flip the object and move its actual opposite mesh support onto the target plane. The correction follows the target normal and respects Surface Offset. Press X again to return to the original grab contact. The grabbed-face frame remains stored, the object origin is not edited, and F9 Flip Axis uses the same correction. The evaluated mesh vertices determine the contact plane, avoiding the extra gap from a projected bounding box. Invalid or empty evaluated geometry falls back to the bounding box. Edit Mode flip behavior is unchanged.
 
-New scenes default to Gizmo and Combined enabled, Grab: Face, Target: Face, Auto / Face orientation, Surface + Face Edges alignment, Align Surface Heading and Oppose Normals enabled, zero offsets and rotations, and Cage and Transform Only disabled. Gizmo size defaults to 100% and thickness to 1.0 in both modes, with independent preferences. Surface + Face Edges, Align Surface Heading and Oppose Normals are also the defaults for Edit Mode and general Object Mode alignment. Existing explicitly saved preferences remain unchanged. The Pivot Up header control is hidden in Face grab mode; relevant axis options remain in Settings. The Snap button reflects Blender’s own scene magnet setting, which is not overwritten. Existing saved scene settings are preserved.
+New scenes default to Gizmo and Combined enabled, Grab: Face, Target: Face, Auto / Face orientation, Surface + Face Edges alignment, Align Surface Heading and Oppose Normals enabled, zero offsets and rotations, and Cage and Transform Only disabled. Gizmo size defaults to 100% and thickness to 1.0 in both modes, with independent preferences. Surface + Face Edges, Align Surface Heading and Oppose Normals are also the defaults for Edit Mode and general Object Mode alignment. Existing explicitly saved preferences remain unchanged. Pivot Up and Lock Corners are available in Object Mode Settings rather than the tool header. Pivot Up is relevant to non-face/non-box grab modes; Lock Corners is shown when Combined and Cage are enabled. The Snap button reflects Blender’s own scene magnet setting, which is not overwritten. Existing saved scene settings are preserved.
 
 Drag the white center ring to place the active object by its existing origin, or drag the mesh using the chosen source grab mode. Hover over the target surface, release to confirm, or press Esc to cancel. The colored arrows and plane squares use constrained movement along the displayed axes in Combined mode; the Move-only layout uses Blender’s native Move. The tool does not rewrite the object's origin or mesh geometry. The separate Native Move preset sets Blender's snapping and orientation options; requires confirmation when invoked from the UI; these settings remain changed until adjusted again. Custom handles are exclusive to the active Normal Align toolbar tool. Invoking the operator from search while another tool is active does not add a second transform overlay.
 
@@ -51,7 +63,7 @@ The Object Mode **Gizmo** toggle hides the Normal Align arrows, plane handles an
 
 **Combined** is enabled by default in the Object Mode tool header for the Edit Mode-style move arrows, plane handles, rotation rings, scale cubes and uniform scale icon. Use **Grab: Face** and **Auto / Face** to follow the last grabbed face center and normal. Click a face on the active selected object to set the face pivot without moving the object, or drag a face to align it. Cancelled drags restore the previous face pivot. Local and Global retain explicit axis choices; the face center remains the pivot. Combined scale cubes, uniform scale and cage grips use one explicit object scale operator, independent of Blender’s native pivot setting. All cage grips anchor the opposite bounding feature (plane, edge or corner); regular gizmo scale handles use the grabbed-face pivot. In Auto / Face with a grabbed face, scaling acts on the active grabbed object only and uses exact object scaling when representable. In Auto / Face, when ordinary object TRS cannot represent the requested face-axis deformation, Normal Align automatically adds a **Normal Align Transform** Geometry Nodes modifier at the end of the unpinned stack, before any Pin to Last modifiers. Its full affine matrix transforms the geometry at that point in the stack around the requested anchor without changing the base mesh, existing object transform, shape keys or upstream modifier settings. Subsequent oblique drags reuse an intact, enabled Normal Align modifier immediately before the pinned tail; otherwise a new stage is inserted there. Cancel restores the prior modifier state and face anchor. Child hierarchies remain protected because a geometry-only transform would leave children behind. Local and Global retain the previous explicitly labelled shear-free approximation. Locked location/scale channels and active constraints are rejected rather than overwritten. Combined Move arrows and plane grips use a dedicated modal translation operator, freezing the displayed axes and moving the grabbed object without changing rotation, scale or mesh data. Shift enables precision; Ctrl toggles snapping. Native Move-only handles remain native. Rotation rings use a dedicated face-pivot operator with the exact displayed world axis; Ctrl snaps in 5° increments, Shift enables precision, and Ctrl+Shift uses 1° increments. Parented rotations requiring shear are refused rather than approximated. Before a face is grabbed, or when using other grab modes, the gizmo uses the object origin. Disable Combined to return to the original Move-only layout. **Gizmo** hides both layouts, including the cage.
 
-Enable **Cage** for tight evaluated geometry bounds in the current gizmo frame and one-axis face, independent two-axis edge and free corner grips (optional uniform lock). In Auto / Face the cage fits only the active grabbed object. Each of the six face-center handles scales only its own side: the opposite bounding plane stays fixed, in the displayed cage orientation. This temporary scaling anchor does not replace the remembered gizmo pivot. Edge grips scale along two axes while the opposite edge stays fixed; corner grips scale freely along the three cage axes from a view-plane drag while the opposite corner stays fixed. Enable **Lock Corners** to restore uniform corner scaling. Grips solve the 3D ray constraint when possible, with a projected fallback for shallow views. **Link XY** scales X and Y together while keeping the Z factor at 1, around the opposite cage edge. Cage scaling uses whole-object transforms when representable; exact oblique Auto / Face scales use the final Normal Align Transform modifier when necessary. Shift gives precision; Ctrl gives incremental scaling. Geometry snapping for cage scaling supports a single selected mesh with the magnet and scale snapping enabled; multiple selected meshes support incremental cage scaling. Native object transformations are subject to Blender's object transform representation, including nonuniform parent scales and constraints.
+Enable **Cage** for tight evaluated geometry bounds in the current gizmo frame and one-axis face, independent two-axis edge and free corner grips (optional uniform lock). In Auto / Face the cage fits only the active grabbed object. Each of the six face-center handles scales only its own side: the opposite bounding plane stays fixed, in the displayed cage orientation. This temporary scaling anchor does not replace the remembered gizmo pivot. Edge grips scale along two axes while the opposite edge stays fixed; corner grips scale freely along the three cage axes from a view-plane drag while the opposite corner stays fixed. Enable **Settings → Lock Corners** to restore uniform corner scaling. Grips solve the 3D ray constraint when possible, with a projected fallback for shallow views. **Link XY** scales X and Y together while keeping the Z factor at 1, around the opposite cage edge. Cage scaling uses whole-object transforms when representable; exact oblique Auto / Face scales use the final Normal Align Transform modifier when necessary. Shift gives precision; Ctrl gives incremental scaling. Geometry snapping for cage scaling supports a single selected mesh with the magnet and scale snapping enabled; multiple selected meshes support incremental cage scaling. Native object transformations are subject to Blender's object transform representation, including nonuniform parent scales and constraints.
 
 **Transform** (Transform Only) disables surface alignment for direct mesh and center-ring drags; those drags still move the active object. Native handles operate on the selected objects. Combined Auto / Face handles operate on the active grabbed object; Local and Global handles move selected editable objects. The Edit Mode GPU component preview, selected-component pivots, soft component selection and topology slides remain Edit Mode functionality. Object Mode settings are saved separately in the scene.
 
@@ -115,4 +127,39 @@ Shape keys, shared mesh data (Alt+D linked duplicates), library-linked or unedit
 
 ### Per-axis rotation locks
 
-Enable **Lock Rotation**, then toggle X, Y and Z individually. A selected axis is locked. All three are selected by default, preserving the original translation-only behavior. Partial locks zero the corresponding relative XYZ Euler rotation components in the gizmo coordinate frame captured at the start of the drag; they are not absolute object rotation-channel locks. The grabbed contact point still snaps to the target, but partial locks can prevent full normal alignment. The Position Only preset always preserves the complete rotation. Manual rotation handles are unaffected. Object and Edit Mode settings are independent, including Fast Transform and F9.
+Enable **Lock Rotation**, then toggle X, Y and Z individually. A selected axis is locked. All three are selected by default, preserving the original translation-only behavior. With **Z alone locked**, Normal Align aligns the grabbed normal (or configured source axis) to the target using the shortest rotation and preserves the original surface heading. Target edge heading and remembered Twist are ignored in this mode; explicit pitch/yaw and flip adjustments still apply. Other partial locks zero the selected relative XYZ Euler components in the drag-start gizmo frame and can prevent full normal alignment. They are not absolute object rotation-channel locks. The Position Only preset always preserves the complete rotation. Manual rotation handles are unaffected. Object and Edit Mode settings are independent, including Fast Transform and F9.
+
+
+## Development and testing
+
+The repository includes six standalone regression suites (`TEST_*_STATIC.py`), a Blender-specific runtime test (`TEST_AFFINE_RUNTIME.py`), and the [interactive regression checklist](TEST_CHECKLIST.md). NumPy and SciPy are test-only dependencies, not extension requirements.
+
+From the repository root, using Python 3.13:
+
+```sh
+python -m pip install -r requirements-test.txt
+python -m unittest discover -p "TEST_*_STATIC.py" -v
+```
+
+The GitHub Actions workflow runs Python syntax checks and the static tests on pushes and pull requests. Static tests exercise extracted source functions with simulated Blender APIs and math; they do not prove interactive viewport behavior. For actual Geometry Nodes evaluation, run with Blender installed:
+
+```sh
+blender --background --factory-startup --python-exit-code 1 --python TEST_AFFINE_RUNTIME.py
+```
+
+Run the interactive checklist in Blender before publishing. To build and validate the extension from the repository root:
+
+```sh
+blender --command extension build
+blender --command extension validate normal_align-2.0.84.zip
+```
+
+Repository-only artwork, CI configuration and test files are excluded from the extension build.
+
+## Media
+
+- [Featured image](docs/assets/featured-image.png)
+- [Surface placement illustration](docs/assets/surface-snap-demo.png)
+- [Current toolbar icon (256 × 256 PNG)](docs/assets/icon.png)
+
+The promotional images are illustrations from earlier versions, not screenshots of every current control.

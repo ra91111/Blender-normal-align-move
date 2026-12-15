@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.0.84 — Reset Transforms
+
+- Add Reset Location, Reset Rotation, Reset Scale and Reset All to Object Mode Settings and the optional sidebar.
+- Use Blender native Clear Transform operations on selected editable objects, respecting native channel locks and retaining delta transforms. Reset is not Apply Transform. Existing mesh-local grab anchors and modifiers are not explicitly changed.
+- Group Reset All in one undoable operator. Leave the main toolbar and Edit Mode unchanged.
+- Add simulated reset dispatch and UI wiring tests. Live Blender verification remains outstanding.
+
+## 2.0.83 — Opposite Bounding Box Face
+
+- Add an independent Opposite Face toggle for Object and Edit Mode, off by default. Available in Settings and as a compact Opposite toolbar button when Bounding Box grab is active.
+- Hovered box side stays blue; the opposite contact face is highlighted orange with a line connecting the face centers. Use the same axis/sign inversion for source picking in regular and Fast Transform paths.
+- Pick the opposite face center and outward normal before dragging. Preserve existing support-plane contact, Surface Offset, rotation locks, Z quarter-turns, Flip Pivot and X flip behavior. With rotation locked, placement still uses the supporting bounds to avoid penetrating the surface.
+- Keep existing Edit Mode preview limitations (Face Select, X-ray off, at most 20,000 edited vertices). Actual bounding-box picking is not capped by this preview limit.
+- Extend simulated face picking tests; live Blender verification remains outstanding.
+
+## 2.0.82 — Bounding Box previews and heading-preserving alignment
+
+- Highlight the hovered Bounding Box side in blue and show the box outline before dragging in Object Mode, including Direct Grab.
+- Add Bounding Box to Edit Mode Grab Point, using the geometry affected by the current scope. Share box support placement between regular and Fast Transform alignment and F9 redo.
+- Add a read-only Edit Mode face-select hover preview for meshes up to 20,000 total edited vertices, with X-ray off; the grab itself is not limited by this preview cap.
+- Improve rotation locks: Z alone uses the shortest normal-alignment rotation instead of filtering Euler angles, preserving heading while conforming to the target normal. Full XYZ lock remains position-only. Other partial locks retain their previous behavior.
+- Keep manual rotation controls, Object Mode Z quarter-turns, offsets, existing modifier handling and linked duplicates. Explicit pitch/yaw and flip adjustments remain available.
+- Extend simulated regression coverage. Live Blender mouse, GPU and undo/redo testing remains outstanding.
+
+## 2.0.81 — Compact Object Mode toolbar
+
+- Move Lock Corners and Pivot Up out of the Object Mode tool header into Settings. Keep the existing values and behavior unchanged.
+- Keep Lock Corners available when Combined and Cage are enabled, and Pivot Up (or Up Axis) available for non-face/non-box grab modes.
+- Preserve Link XY, Bounding Box grab, Z/Shift+Z placement rotation and Edit Mode controls.
+- Live Blender visual verification remains outstanding.
+
+## 2.0.80 — Bounding-box snapping and quarter-turn placement
+
+- Add Bounding Box to the Object Mode Grab menu. Drag the mesh to choose the evaluated local bounding-box face facing the mouse ray; its face center is the source anchor. Project all eight transformed corners onto the target normal so the box touches the target plane at the requested Surface Offset, including Position Only and rotation locks.
+- Reuse the bounding-box frame for the combined gizmo, center-ring drag and Flip Pivot after a box has been grabbed. Preserve the actual origin and original mesh data.
+- Press Z during snapped Object Mode placement to rotate 90 degrees about the current target normal; Shift+Z reverses the turn. Deliberate Z turns bypass automatic rotation locks and retain contact. R clears the manual turn; F9 exposes Snap Axis Rotation. The quarter-turn value resets for each new drag.
+- Preserve the existing Face default and Edit Mode behavior. Add simulated bounding-box and quarter-turn regression tests; live Blender verification remains outstanding.
+
 ## 2.0.79 — Compact Object Mode toolbar
 
 - Move the Native preset from the Object Mode tool header into Settings; keep its existing confirmation and sidebar access.

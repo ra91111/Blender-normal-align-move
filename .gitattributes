@@ -11,3 +11,6 @@
 *.dat binary
 *.blend binary
 *.zip binary
+*.yml text eol=lf
+*.yaml text eol=lf
+*.jpeg binary
