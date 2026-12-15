@@ -1,4 +1,4 @@
-# Normal Align 2.0.89
+# Normal Align 2.0.90
 
 ![Normal Align — Move, Snap, Align to Surface](docs/assets/featured-image.png)
 
@@ -9,6 +9,10 @@ Normal Align combines surface placement in Object Mode with connected-island and
 - Minimum Blender version: 4.5.0. Intended for Blender 4.5–5.3.
 - License: GPL-3.0-or-later; bundled toolbar icon and generator: CC0-1.0.
 
+## Oppose Normals shortcut
+
+Press **Alt+X** during surface placement to toggle Oppose Normals in Object Mode, Edit Mode and Fast Transform. Plain X retains its existing behavior. Position Only and full rotation locks preserve orientation.
+
 ## Position-only surface snapping
 
 Choose **Alignment → Position Only** or enable **Lock Rotation** with all three axes selected next to Alignment to move the grabbed point along the target surface without rotating the object or selected geometry. Surface Offset is still applied along the target normal. The lock only affects surface alignment, not manual rotation rings. Object and Edit Mode have independent lock settings, off by default. Unlock to resume the chosen alignment preset. Fast Transform uses the same translation path.
@@ -17,7 +21,7 @@ Choose **Alignment → Position Only** or enable **Lock Rotation** with all thre
 
 Version 2.0.89 fixes the `_RestrictData` installation error introduced in 2.0.88. Saved Object Mode settings are migrated only after Blender enables the add-on; all five Flip Pivot modes and the shared settings remain available. The migration runs once and does not leave a polling timer behind.
 
-In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.89.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Normal Align now checks for known conflicting registrations before enabling. Restart Blender if an earlier installation failed partway through registration.
+In Blender, open **Edit → Preferences → Get Extensions**, choose **Install from Disk** in the top-right menu, and select `normal_align-2.0.90.zip`. Enable the extension if necessary. Disable the separate Fast Component Transform add-on if installed, since its functionality is integrated here. Normal Align now checks for known conflicting registrations before enabling. Restart Blender if an earlier installation failed partway through registration.
 
 Open the 3D Viewport toolbar (`T`) and activate **Normal Align**, located near the Transform tool.
 
@@ -165,7 +169,7 @@ Run the interactive checklist in Blender before publishing. To build and validat
 
 ```sh
 blender --command extension build
-blender --command extension validate normal_align-2.0.89.zip
+blender --command extension validate normal_align-2.0.90.zip
 ```
 
 Repository-only artwork, CI configuration and test files are excluded from the extension build.
@@ -196,7 +200,7 @@ Linux local reproduction (requires Python test dependencies, Xvfb, xauth, X11 ut
 
 ```bash
 python -m unittest discover -p 'TEST_*_STATIC.py' -v
-bash ci/test-installed.sh /path/to/blender /path/to/normal_align-2.0.89.zip
+bash ci/test-installed.sh /path/to/blender /path/to/normal_align-2.0.90.zip
 for test in TEST_*_RUNTIME.py; do
   /path/to/blender -b --factory-startup --python-exit-code 1 --python "$test"
 done
